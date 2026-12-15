@@ -1,0 +1,15 @@
+{
+  "name": "strata-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build UI/main.ts --target=browser --outdir=dist --minify && cp UI/index.html UI/app.css dist/",
+    "check": "tsc --noEmit",
+    "test": "bun test UI"
+  },
+  "devDependencies": {
+    "lucide": "1.91.0",
+    "typescript": "5.9.3",
+    "@types/bun": "1.4.5"
+  }
+}

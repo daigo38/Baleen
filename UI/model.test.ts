@@ -1,0 +1,729 @@
+import { expect, test } from "bun:test";
+import {
+  axisOptions,
+  changeAxis,
+  refineFilters,
+  filterItems,
+  filterProcesses,
+  dataPoints,
+  defaultPins,
+  daysAcross,
+  daysAgo,
+  idleBins,
+  dimension,
+  grid,
+  layout,
+  now,
+  ranked,
+  size,
+  total,
+  type Datum,
+} from "./model";
+import { select, selectAxis, splitSelection } from "./details";
+import { groupedGrid } from "./grouping";
+import { groupChart, openGroup } from "./groupDetail";
+import { chartScope } from "./map";
+import { pageRange } from "./diagram";
+import { diskPoints } from "./history";
+import { initialRule } from "./forms";
+import { attrs, badge, esc, ownerIcon } from "./visual";
+import type { DataItem, Point, ProcessRow, ViewState } from "./schema";
+
+const base: ViewState = {
+  page: "map",
+  metric: "storage",
+  planMetric: "storage",
+  mode: "flow",
+  left: "owner",
+  right: "kind",
+  filters: [],
+  search: "",
+  device: 0,
+  cleanupOnly: false,
+  age: 0,
+  trend: 60,
+  swapCurve: false,
+  limit: 70,
+  sort: "bytes",
+  reversed: false,
+  collapsed: false,
+  frozen: false,
+};
+const entry = (owner: string, kind: string, bytes: number): DataItem => ({
+  id: owner + "-" + kind,
+  owner,
+  kind,
+  bytes,
+  name: kind,
+  folder: "/Dev/" + owner,
+  path: "/Dev/" + owner + "/" + kind,
+  device: 1,
+  files: 1,
+  shared: 0,
+  logical: bytes,
+  days: 2,
+  recent: 1,
+  errors: 0,
+  partial: false,
+});
+
+test("the exact grid keeps every distinct value and conserves every intersection", () => {
+  for (const [m, n] of [
+    [1, 1],
+    [2, 13],
+    [7, 5],
+    [12, 3],
+    [31, 39],
+  ]) {
+    const points: Datum[] = [];
+    for (let a = 0; a < m; a++)
+      for (let b = 0; b < n; b++) {
+        points.push({
+          left: "app" + a,
+          right: "class" + b,
+          value: a + b ? (a + 1) * (b + 2) : 1e12,
+          id: a + "-" + b,
+        });
+      }
+    const g = grid(points);
+    expect(g.sum).toBe(total(points, (p) => p.value));
+    expect(total(g.cells, (c) => c.count)).toBe(points.length);
+    expect(total(g.cells, (c) => c.value)).toBe(g.sum);
+    const f = layout(g, 328);
+    for (const key of ["left", "right"] as const) {
+      const nodes = f[key];
+      expect(nodes.length).toBe(key === "left" ? m : n);
+      for (const [index, node] of nodes.entries()) {
+        expect(node.y).toBeGreaterThanOrEqual(0);
+        expect(node.h).toBeGreaterThan(0);
+        expect(node.y + node.h).toBeLessThanOrEqual(f.height + 0.0001);
+        if (index > 0) expect(node.y).toBeGreaterThan(nodes[index - 1].y + nodes[index - 1].h);
+        const bands = f.bands.filter((b) => b[key] === index);
+        expect(total(bands, (b) => b.h)).toBeCloseTo(node.h, 7);
+        expect(total(bands, (b) => b.value)).toBe(node.value);
+      }
+    }
+  }
+});
+
+test("a right-hand category, its project and their intersection are distinct scopes", () => {
+  const items = [
+    entry("Mail", "pnpm", 43),
+    entry("Mail", "ログ", 4),
+    entry("Web", "pnpm", 34),
+    entry("Web", "キャッシュ", 8),
+  ];
+  const c = { items, processes: [], grid: grid(dataPoints(items, [], base)) };
+  const across = select(c, base, undefined, 0);
+  expect(across.part).toBe(77);
+  expect(select(c, base, 0).part).toBe(47);
+  const one = select(c, base, 0, 0);
+  expect(one.part).toBe(43);
+  expect(filterItems(items, { ...base, filters: one.filters })).toEqual(one.rows);
+  expect(splitSelection(across, "Mail", true, base).rows).toEqual(one.rows);
+});
+
+test("drill-down on two semantic groups keeps the other group and narrows exactly", () => {
+  const items = Array.from({ length: 21 }, (_, i) => entry("App" + i, "F" + i + " 形式", 100 - i));
+  const c = { items, processes: [], grid: groupedGrid(dataPoints(items, [], base), items, base) };
+  const l = c.grid.left.findIndex((g) => g.members);
+  const r = c.grid.right.findIndex((g) => g.members);
+  const folded = select(c, base, l, r);
+  expect(folded.rows.length).toBe(14);
+  expect(folded.title).toContain("拡張子別");
+  expect(filterItems(items, { ...base, filters: folded.filters })).toEqual(folded.rows);
+  const partial = splitSelection(folded, "App7", true, base);
+  expect(partial.filters.find((f) => f.key === "kind")?.members?.size).toBe(14);
+  const single = splitSelection(partial, "F7 形式", false, base);
+  expect(single.part).toBe(93);
+  expect(single.rows).toEqual([items[7]]);
+  expect(filterItems(items, { ...base, filters: single.filters })).toEqual(single.rows);
+  expect(selectAxis(c, base, "left").left).toHaveLength(21);
+});
+
+test("matrix pagination never drops, aliases or repeats an axis key", () => {
+  for (const n of [1, 7, 8, 12, 13, 131, 907]) {
+    for (const size of [6, 7, 8, 10]) {
+      const keys = Array.from({ length: n }, (_, i) => i);
+      const pages = pageRange(n, 0, size).pages;
+      const visited = Array.from({ length: pages }, (_, page) => {
+        const r = pageRange(n, page, size);
+        return keys.slice(r.start, r.end);
+      }).flat();
+      expect(visited).toEqual(keys);
+      expect(pageRange(n, 1000, size).end).toBe(n);
+    }
+  }
+});
+
+test("age and frequency never turn unknown timestamps or recent writes into old evidence", () => {
+  const old = now() - 31 * 86400;
+  const empty = entry("A", "npm", 3);
+  const inactive = { ...entry("B", "npm", 12), accessed: old, modified: old, days: 0 };
+  const recent = { ...entry("C", "npm", 4), accessed: old, modified: now() };
+  const used = { ...entry("D", "npm", 6), accessed: old, modified: old, lastUse: now() };
+  expect(filterItems([empty, inactive, recent, used], { ...base, age: 30 })).toEqual([inactive]);
+  expect(dimension(empty, "frequency")).toBe("記録なし");
+  expect(dimension(inactive, "frequency")).toBe("0日");
+  expect(dimension({ ...inactive, days: 19 }, "frequency")).toBe("15日以上");
+  expect(daysAgo(now() + 1)).toBe(0);
+  expect(daysAgo(undefined)).toBeUndefined();
+});
+
+test("search normalizes macOS Unicode, device and cleanup filters compose, and sort preserves source order", () => {
+  const a = { ...entry("ガイド".normalize("NFD"), "npm", 12), cleanup: "cache" as const, delta: -4 };
+  const b = { ...entry("ガイド2", "pnpm", 5), device: 2, delta: 11 };
+  const all = [a, b, entry("ガイド3", "Git", 30)];
+  expect(filterItems(all, { ...base, search: "ガイド", device: 1, cleanupOnly: true })).toEqual([a]);
+  expect(ranked(all, "delta", false)[0]).toBe(b);
+  expect(all[0]).toBe(a);
+  expect(size(2 ** 40)).toBe("1 TiB");
+  expect(size(-(2 ** 20))).toBe("−1 MiB");
+});
+
+test("process maps track memory and CPU separately across process roles", () => {
+  const first: ProcessRow = {
+    pid: 10,
+    parent: 1,
+    start: 123,
+    name: "Child",
+    owner: "A",
+    role: "GPU",
+    memory: 300,
+    cpu: 2,
+    adjustable: false,
+    terminable: false,
+    limited: false,
+  };
+  const rows = [
+    first,
+    { ...first, pid: 11, owner: "B", cpu: 4, memory: 100 },
+    { ...first, pid: 12, role: "Renderer", cpu: 3, memory: 110 },
+  ];
+  const view: ViewState = { ...base, metric: "cpu" };
+  expect(filterProcesses(rows, { ...view, filters: [{ key: "role", value: "GPU" }] })).toHaveLength(2);
+  const cpu = grid(dataPoints([], rows, view));
+  expect(cpu.sum).toBe(9);
+  expect(select({ items: [], processes: rows, grid: cpu }, view, 0, 0).processes).toEqual([first]);
+  expect(grid(dataPoints([], rows, { ...view, metric: "memory" })).sum).toBe(510);
+});
+
+test("history ignores old and future points and prefers Strata for coincident samples", () => {
+  const at = 200000;
+  const point = (delta: number, swap: number): Point => ({
+    at: at + delta,
+    swap,
+    pressure: "normal",
+    cpuTop: {},
+    memoryTop: {},
+  });
+  const result = diskPoints(
+    { guardPoints: [point(-30, 7), point(-86401, 8), point(1, 2)], samples: [point(-30, 4), point(-70, 10)] },
+    at,
+  );
+  expect(result.map((p) => p.swap)).toEqual([10, 4]);
+});
+
+test("a proposed storage rule is based only on the target category and never throttles by default", () => {
+  const rule = initialRule("storage", "pnpm", [entry("A", "pnpm", 2 ** 30), entry("B", "npm", 12 * 2 ** 30)]);
+  expect(rule.threshold).toBe(1.2);
+  expect(rule.throttle).toBe(false);
+  expect(initialRule("cpu", "A", []).throttle).toBe(false);
+});
+
+test("labels are text even when they look like markup, URLs or special object keys", () => {
+  const payload = '"><img src=bad onerror="doSomething()">';
+  expect(esc(payload)).not.toContain("<img");
+  expect(attrs("pin", payload)).not.toContain('"><img');
+  expect(ownerIcon("A", { A: "https://example.invalid" })).not.toContain("https");
+  expect(badge("__proto__")).toContain("<svg");
+  expect(grid([{ id: "x", value: 5, left: "constructor", right: "__proto__" }]).sum).toBe(5);
+});
+
+test("overlapping active days count once per category", () => {
+  const a = { ...entry("A", "pnpm", 1024), dayMask: 0b0101, accessed: now() };
+  const b = { ...entry("B", "pnpm", 2048), dayMask: 0b1100, accessed: now() };
+  expect(daysAcross([a, b])).toBe(3);
+  expect(daysAcross([a, { ...b, dayMask: undefined }])).toBeUndefined();
+});
+test("a project-specific rule uses only its own category intersection", () => {
+  const rule = initialRule(
+    "storage",
+    "pnpm",
+    [entry("A", "pnpm", 2 ** 30), entry("B", "pnpm", 12 * 2 ** 30), entry("A", "npm", 3 * 2 ** 30)],
+    "A",
+  );
+  expect(rule.threshold).toBe(1.2);
+  expect(rule.storageOwner).toBe("A");
+  expect(initialRule("cpu", "A", [], "A").storageOwner).toBeUndefined();
+});
+
+test("file age bands do not double-count nested thresholds or invent dates", () => {
+  const item = {
+    ...entry("Project", "ログ", 1000),
+    inactiveBytes: { atLeast7d: 700, atLeast30d: 500, atLeast90d: 300, atLeast180d: 100, unknown: 50 },
+  };
+  const bins = idleBins([item]);
+  expect(bins.map((b) => b.value)).toEqual([250, 200, 200, 200, 100, 50]);
+  expect(total(bins, (b) => b.value)).toBe(1000);
+  expect(idleBins([item, entry("Other", "ログ", 10)])).toEqual([]);
+});
+
+const owned = (owner: string, id: string, workspace: string, bytes: number): DataItem => ({
+  ...entry(owner, "pnpm", bytes),
+  id,
+  classification: {
+    id,
+    entity: "project",
+    workspace,
+    workspaceID: workspace + "-id",
+    manager: "pnpm",
+    volume: "Portable",
+    purpose: "依存パッケージ",
+    confidence: "高",
+    evidence: ["pnpm-lock.yaml"],
+    regeneration: "再インストール",
+  },
+});
+const runtime = (item: DataItem, pid: number): ProcessRow => ({
+  pid,
+  parent: 1,
+  start: 20,
+  name: "node",
+  role: "Node.js",
+  owner: item.owner,
+  classification: item.classification,
+  memory: pid * 100,
+  cpu: pid * 0.5,
+  adjustable: false,
+  terminable: false,
+  limited: false,
+});
+test("all storage axis pairs preserve membership and can be drilled into in either direction", () => {
+  const app = owned("Web", "1", "Team", 351);
+  const api = owned("API", "2", "Team", 27);
+  const other = entry("Archive", "メディア", 189);
+  const inputs = [app, api, other];
+  for (const left of axisOptions("storage", "left")) {
+    for (const right of axisOptions("storage", "right")) {
+      if (left === right) continue;
+      const view = { ...base, left, right };
+      const graph = grid(dataPoints(inputs, [], view));
+      expect(graph.sum).toBe(567);
+      for (const cell of graph.cells) {
+        const lens = select({ items: inputs, processes: [], grid: graph }, view, cell.left, cell.right);
+        expect(lens.part).toBe(cell.value);
+        expect(filterItems(inputs, { ...view, filters: lens.filters })).toEqual(lens.rows);
+      }
+    }
+  }
+});
+test("a project or workspace links to the same processes across different metrics", () => {
+  const a = owned("site · Work", "aa", "Customer", 320),
+    b = owned("site · Other", "bb", "Other", 19);
+  const input = [runtime(a, 10), runtime(b, 12)];
+  for (const metric of ["memory", "cpu"] as const) {
+    for (const left of axisOptions(metric, "left")) {
+      for (const right of axisOptions(metric, "right")) {
+        if (left === right) continue;
+        const v = { ...base, metric, left, right };
+        const data = grid(dataPoints([], input, v));
+        expect(data.sum).toBe(metric === "cpu" ? 11 : 2200);
+        for (const cell of data.cells) {
+          const lens = select({ items: [], processes: input, grid: data }, v, cell.left, cell.right);
+          expect(filterProcesses(input, { ...v, filters: lens.filters })).toEqual(lens.processes);
+        }
+      }
+    }
+  }
+  expect(filterProcesses(input, { ...base, filters: [{ key: "owner", value: "site", id: "aa" }] })).toEqual([
+    input[0],
+  ]);
+  expect(
+    filterItems([a, b], { ...base, filters: [{ key: "workspace", value: "Customer", id: "Customer-id" }] }),
+  ).toEqual([a]);
+  expect(filterProcesses(input, { ...base, search: "Customer" })).toEqual([input[0]]);
+  expect(filterItems([a, b], { ...base, search: "pnpm-lock" })).toEqual([a, b]);
+});
+test("package manager, workspace, purpose and ambiguity are independent attributes", () => {
+  const packageData = owned("Web", "p", "Team", 65);
+  const store: DataItem = {
+    ...entry("pnpm ストア", "pnpm", 55),
+    classification: {
+      id: "store",
+      entity: "tool",
+      purpose: "共有ストア",
+      manager: "pnpm",
+      confidence: "中",
+      evidence: ["標準保存先"],
+    },
+  };
+  const both = [packageData, store];
+  expect(dimension(store, "workspace")).toBe("ワークスペース外");
+  expect(filterItems(both, { ...base, filters: [{ key: "manager", value: "pnpm" }] })).toEqual(both);
+  expect(filterItems(both, { ...base, filters: [{ key: "purpose", value: "共有ストア" }] })).toEqual([store]);
+  expect(filterItems(both, { ...base, filters: [{ key: "confidence", value: "高" }] })).toEqual([packageData]);
+  expect(dimension(store, "safety")).toBe("確認のみ");
+});
+
+test("automatic pins follow the actual profile until the user chooses a set", () => {
+  const media = [
+    entry("Painter", "メディア", 340),
+    entry("Editor", "メディア", 200),
+    entry("Desk", "書類", 390),
+    entry("Mac", "アプリ本体", 800),
+    entry("Editor", "ログ", 123),
+    entry("Empty", "pnpm", 0),
+  ];
+  expect(defaultPins([])).toEqual([]);
+  expect(defaultPins(media)).toEqual(["アプリ本体", "メディア", "書類"]);
+  expect(defaultPins([...media, entry("Website", "pnpm", 32)])).toEqual(["pnpm", "アプリ本体", "メディア"]);
+  expect(defaultPins(media, ["Bun", "メディア"])).toEqual(["Bun", "メディア"]);
+  expect(defaultPins(media, [])).toEqual([]);
+});
+
+test("both chart modes use the same groups, order and intersections in either orientation", () => {
+  const kinds = [
+    "pnpm",
+    "npm",
+    "Yarn",
+    "Bun",
+    "node_modules",
+    "パッケージ",
+    "ビルド",
+    "Git",
+    "ソースコード",
+    "データベース",
+    "設定ファイル",
+    "アプリ本体",
+    "実行ファイル",
+    "メディア",
+    "フォント",
+    "書類",
+    "ファイル管理情報",
+    "アプリ内リソース",
+    "その他のファイル",
+    "ABC 形式",
+    "XYZ 形式",
+    "__proto__",
+  ];
+  const items = Array.from({ length: 30 }, (_, i) => {
+    const entity = i % 3 === 0 ? "application" : i % 3 === 1 ? "project" : "folder";
+    const owner = i === 29 ? "__proto__" : i === 28 ? "アプリ" : "Label " + i;
+    const rows = kinds
+      .filter((_, j) => (i + j) % 3 !== 0)
+      .map((kind, j): DataItem => ({
+        ...entry(owner, kind, 100 - i - j),
+        folder: "/Users/example/" + (i % 2 ? "Pictures" : "Code") + "/" + owner,
+        classification: {
+          id: "id" + i,
+          entity,
+          category: entity === "application" ? "開発" : entity === "project" ? "Swift" : undefined,
+          purpose: kind,
+          confidence: "高",
+          evidence: [],
+        },
+      }));
+    return rows;
+  }).flat();
+  for (const left of ["owner", "kind", "folder", "project"] as const) {
+    const v: ViewState = { ...base, left, right: left === "kind" ? "owner" : "kind" };
+    const points = dataPoints(items, [], v);
+    const g = groupedGrid(points, items, v);
+    expect(chartScope(items, [], v).grid).toEqual(g);
+    expect(chartScope(items, [], { ...v, mode: "matrix" }).grid).toEqual(g);
+    const full = grid(points);
+    expect(chartScope(items, [], { ...v, mode: "list" }).grid).toEqual(full);
+    for (const axis of ["left", "right"] as const) {
+      const keys = g[axis].flatMap((s) => s.members ?? [s.key]);
+      expect(keys.sort()).toEqual(full[axis].map((s) => s.key).sort());
+      expect(g[axis].some((n) => n.label.startsWith("ほか"))).toBe(false);
+      if (v[axis] === "kind") {
+        expect(g[axis].find((n) => n.key === "その他のファイル")?.members).toBeUndefined();
+        expect(g[axis].find((n) => n.key === "__proto__")).toBeDefined();
+      }
+      if (v[axis] === "owner") {
+        expect(g[axis].some((n) => n.label === "開発" && n.family === "アプリ")).toBe(true);
+        expect(g[axis].some((n) => n.label === "Swift" && n.family === "プロジェクト")).toBe(true);
+      }
+    }
+    const picked: string[] = [];
+    for (const c of g.cells) {
+      const lens = select({ items, processes: [], grid: g }, v, c.left, c.right);
+      expect(lens.part).toBe(c.value);
+      expect(lens.rows.length).toBe(c.count);
+      expect(filterItems(items, { ...v, filters: lens.filters }).map((i) => i.id)).toEqual(
+        lens.rows.map((i) => i.id),
+      );
+      picked.push(...lens.rows.map((i) => i.id));
+    }
+    expect(picked.sort()).toEqual(items.map((i) => i.id).sort());
+    expect(g.sum).toBe(full.sum);
+  }
+  const small = Array.from({ length: 12 }, (_, i) => entry("App" + i, "Type" + i, 500));
+  const points = dataPoints(small, [], base);
+  expect(groupedGrid(points, small, base)).toEqual(grid(points));
+  expect(filterItems(items, { ...base, search: "Swift" })).toEqual(
+    items.filter((i) => i.classification?.entity === "project"),
+  );
+});
+
+test("process flow grouping uses real category and role evidence, never a synthetic all-other row", () => {
+  const roles = [
+    "Node.js",
+    "Python",
+    "bun",
+    "deno",
+    "Java",
+    "Ruby",
+    "Swift",
+    "レンダラー",
+    "GPU",
+    "ブラウザ",
+    "仮想端末",
+    "仮想マシン",
+    "メイン",
+    "ヘルパー",
+    "不明",
+  ];
+  const processes = Array.from({ length: 60 }, (_, i): ProcessRow => ({
+    pid: 100 + i,
+    start: i,
+    parent: 1,
+    owner: "Engine " + i,
+    name: "Example " + i,
+    role: roles[i % roles.length],
+    cpu: 60 - i,
+    memory: 4096 * (i + 1),
+    adjustable: false,
+    terminable: false,
+    limited: false,
+    classification: {
+      id: "p" + i,
+      entity: "application",
+      category: i % 2 ? "開発" : "写真",
+      purpose: "process",
+      confidence: "高",
+      evidence: [],
+    },
+  }));
+  const withoutCategory = processes.map((p) => ({
+    ...p,
+    role: "アプリ本体",
+    classification: { ...p.classification!, category: undefined },
+  }));
+  const memory: ViewState = { ...base, metric: "memory", right: "role" };
+  const plain = groupedGrid(dataPoints([], withoutCategory, memory), withoutCategory, memory);
+  expect(plain.left.filter((n) => n.members).map((n) => n.label)).toEqual(["アプリ"]);
+  for (const metric of ["cpu", "memory"] as const) {
+    const v: ViewState = { ...base, metric, right: "role" };
+    const points = dataPoints([], processes, v);
+    const g = groupedGrid(points, processes, v);
+    expect(chartScope([], processes, { ...v, mode: "matrix" }).grid).toEqual(g);
+    expect(
+      g.left
+        .filter((s) => s.members)
+        .map((s) => s.label)
+        .sort(),
+    ).toEqual(["写真", "開発"].sort());
+    expect(g.right.flatMap((s) => s.members ?? [s.key]).sort()).toEqual([...roles].sort());
+    expect(g.sum).toBe(total(points, (p) => p.value));
+    for (const cell of g.cells) {
+      const view = select({ items: [], processes, grid: g }, v, cell.left, cell.right);
+      expect(view.part).toBe(cell.value);
+      expect(filterProcesses(processes, { ...v, filters: view.filters })).toEqual(view.processes);
+    }
+  }
+});
+
+test("the 150-member detail keeps both axes, original membership and scope as it drills down", () => {
+  const top = Array.from({ length: 7 }, (_, i) => entry("Large " + i, "アプリ本体", 1_000_000 - i));
+  const rows = Array.from({ length: 150 }, (_, i) =>
+    ["Git", "書類", "ログ"].map((kind, j): DataItem => ({
+      ...entry("Project " + String(i).padStart(3, "0"), kind, 300 - i - j),
+      classification: {
+        id: "id" + i,
+        entity: "project",
+        category: i < 76 ? "Python" : "Swift",
+        confidence: "高",
+        purpose: kind,
+        evidence: [],
+      },
+    })),
+  ).flat();
+  const items = [...top, ...rows];
+  const parent: ViewState = {
+    ...base,
+    filters: [{ key: "safety", value: "確認のみ" }],
+    chartPage: { left: 5, right: 3 },
+  };
+  const root = chartScope(items, [], parent);
+  const gi = root.grid.left.findIndex((g) => g.members?.length === 150);
+  expect(gi).toBeGreaterThanOrEqual(0);
+  const source = select(root, parent, gi);
+  const detail = openGroup(source, parent);
+  const full = groupChart(detail);
+  expect(full.page).toBeUndefined();
+  expect(full.data.items).toEqual(rows);
+  expect(full.data.grid.sum).toBe(source.part);
+  expect(
+    full.data.grid.left
+      .filter((n) => n.members)
+      .map((n) => n.label)
+      .sort(),
+  ).toEqual(["Python", "Swift"]);
+  expect(full.data.grid.right).toHaveLength(3);
+  const pi = full.data.grid.left.findIndex((n) => n.label === "Python");
+  const nested = openGroup(select(full.data, full.view, pi), full.view);
+  const pages = groupChart(nested).page!;
+  const seen: string[] = [];
+  for (let i = 0; i < pages.range.pages; i++) {
+    nested.view.chartPage = { members: i, right: 0 };
+    const page = groupChart(nested);
+    const table = groupChart({ ...nested, view: { ...nested.view, mode: "matrix" } });
+    expect(table.data).toEqual(page.data);
+    expect(table.page?.range).toEqual(page.page?.range);
+    expect(page.data.grid.left.every((node) => !node.members)).toBe(true);
+    expect(page.data.grid.left.length).toBeLessThanOrEqual(12);
+    expect(page.page?.all.grid.sum).toBe(nested.source.part);
+    expect(filterItems(items, page.view)).toEqual(page.data.items);
+    seen.push(...page.data.items.map((row) => row.id));
+    const right = select(page.data, page.view, undefined, 0);
+    const focused = { ...page.view, filters: refineFilters(page.view.filters, right.filters) };
+    expect(filterItems(items, focused)).toEqual(right.rows);
+    expect(focused.filters.map((f) => f.key)).toEqual(["safety", "owner", "kind"]);
+  }
+  expect(seen.sort()).toEqual(nested.source.rows.map((i) => i.id).sort());
+  expect(detail.view.chartPage).toBeUndefined();
+  detail.view.mode = "matrix";
+  const matrix = groupChart(detail);
+  expect(matrix.data.grid).toEqual(full.data.grid);
+  expect(matrix.canExpand).toBe(true);
+  // The old individual table remains reachable, now explicitly and with the same 12 names on the flow.
+  const individual = { ...detail, individual: true };
+  const every = [];
+  for (let i = 0; i < 13; i++) {
+    const view = { ...individual.view, chartPage: { members: i, right: 1 } };
+    const table = groupChart({ ...individual, view });
+    const flow = groupChart({ ...individual, view: { ...view, mode: "flow" } });
+    expect(table.data).toEqual(flow.data);
+    expect(table.page?.all.grid.sum).toBe(source.part);
+    expect(table.data.grid.left.every((n) => !n.members)).toBe(true);
+    expect(table.data.grid.cells.length).toBe(table.data.grid.left.length * 3);
+    every.push(...table.data.grid.left.map((n) => n.key));
+    if (i === 12) {
+      const last = select(table.data, table.view, 5, 2);
+      expect(last.rows).toHaveLength(1);
+      expect(last.rows[0].owner).toBe("Project 149");
+      expect(last.rows[0].kind).toBe("ログ");
+    }
+  }
+  expect(every).toEqual(Array.from({ length: 150 }, (_, i) => "Project " + String(i).padStart(3, "0")));
+  const groupCell = select(matrix.data, matrix.view, pi, 2);
+  expect(groupCell.rows.length).toBe(full.data.grid.left[pi].members!.length);
+  expect(groupCell.rows.every((row) => row.kind === "ログ")).toBe(true);
+  const subtable = openGroup(groupCell, matrix.view);
+  expect(subtable.view.mode).toBe("matrix");
+  expect(groupChart(subtable).page?.all.grid.sum).toBe(groupCell.part);
+  expect(groupChart(subtable).data.grid.right).toHaveLength(1);
+  detail.view.chartPage = { left: 4, right: 0 };
+  changeAxis(detail.view, "right", "owner");
+  expect(detail.view.left).toBe("kind");
+  expect(detail.view.chartPage).toBeUndefined();
+  expect(groupChart(detail).data.grid.right).toEqual(full.data.grid.left);
+  const swapped = groupChart({ ...detail, individual: true });
+  expect(swapped.data.grid.right.map((n) => n.key)).toEqual(every.slice(0, 12));
+  expect(swapped.page?.length).toBe(150);
+  expect(swapped.listSide).toBe("right");
+  detail.query = "pYThOn";
+  const filtered = groupChart(detail);
+  expect(filtered.page?.length).toBe(76);
+  expect(filtered.data.grid).toEqual(groupChart({ ...detail, view: { ...detail.view, mode: "flow" } }).data.grid);
+  detail.query = " Project 120 ";
+  const match = groupChart(detail);
+  expect(match.data.grid.right).toHaveLength(1);
+  expect(filterItems(items, match.view)).toEqual(match.data.items);
+  detail.query = "none found";
+  expect(groupChart(detail).data.grid.sum).toBe(0);
+  detail.query = "";
+  changeAxis(detail.view, "right", "age");
+  detail.view.mode = "list";
+  const list = groupChart(detail);
+  expect(list.data.grid[list.listSide]).toHaveLength(150);
+  expect(detail.view.right).toBe("age");
+  expect(parent.left).toBe("owner");
+  expect(parent.right).toBe("kind");
+  expect(parent.filters).toHaveLength(1);
+  expect(parent.chartPage).toEqual({ left: 5, right: 3 });
+});
+
+test("a group on the right or on a ribbon can only show its own rows, including when forwarded to the map", () => {
+  const items = Array.from({ length: 37 }, (_, i) => entry("管理" + i, "F" + i + " 形式", 1000 - i));
+  const c = chartScope(items, [], base);
+  const left = c.grid.left.findIndex((g) => g.members);
+  const right = c.grid.right.findIndex((g) => g.members);
+  for (const i of [left, undefined]) {
+    const picked = select(c, base, i, right);
+    const detail = openGroup(picked, base);
+    expect(detail.axis).toBe(i == null ? "kind" : "owner");
+    const chart = groupChart(detail);
+    expect(chart.page?.length).toBe(30);
+    expect(chart.page?.all.grid.sum).toBe(picked.part);
+    expect(chart.data.items).toHaveLength(12);
+    expect(filterItems(items, chart.view)).toEqual(chart.data.items);
+    detail.view.chartPage = { members: 1, left: 0, right: 1 };
+    const second = groupChart(detail);
+    detail.view.mode = "matrix";
+    const matrix = groupChart(detail);
+    expect(matrix.data.grid).toEqual(second.data.grid);
+    expect(matrix.data.grid.right.length).toBe(12);
+    expect(matrix.page?.all.grid.sum).toBe(picked.part);
+    const clicked = select(matrix.data, matrix.view, 9, 9);
+    expect(clicked.rows).toEqual([items[28]]);
+    expect(
+      filterItems(items, { ...matrix.view, filters: refineFilters(matrix.view.filters, clicked.filters) }),
+    ).toEqual(clicked.rows);
+  }
+});
+
+test("detail navigation retains the selected CPU or memory measurement when the live sample changes", () => {
+  for (const metric of ["cpu", "memory"] as const) {
+    const processes = Array.from({ length: 40 }, (_, i): ProcessRow => ({
+      pid: i + 100,
+      parent: 1,
+      start: 200 + i,
+      owner: "Server " + i,
+      role: i % 2 ? "Python" : "Node.js",
+      name: "helper",
+      cpu: 0.5 * (40 - i),
+      memory: 1_024 * (i + 1),
+      adjustable: false,
+      terminable: false,
+      limited: false,
+    }));
+    const v: ViewState = { ...base, metric, right: "role" };
+    const root = chartScope([], processes, v);
+    const target = select(
+      root,
+      v,
+      root.grid.left.findIndex((n) => n.members),
+    );
+    const detail = openGroup(target, v);
+    const before = groupChart(detail);
+    root.processes = [];
+    detail.view.mode = "matrix";
+    const actual = groupChart(detail);
+    expect(actual.data.grid).toEqual(before.data.grid);
+    expect(actual.page?.all.grid.sum).toBe(target.part);
+    expect(actual.page?.all.processes).toEqual(target.processes);
+    expect(actual.data.processes).toEqual(before.data.processes);
+    expect(actual.data.items).toHaveLength(0);
+    for (const c of actual.data.grid.cells) {
+      const lens = select(actual.data, actual.view, c.left, c.right);
+      expect(lens.part).toBe(c.value);
+      expect(
+        filterProcesses(processes, { ...actual.view, filters: refineFilters(actual.view.filters, lens.filters) }),
+      ).toEqual(lens.processes);
+    }
+  }
+});
