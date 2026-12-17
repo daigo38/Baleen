@@ -2327,6 +2327,41 @@ input[type="time"] {
   padding-top: 17px;
   border-top: 1px solid var(--line);
 }
+.combo-input {
+  width: 220px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.combo-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.rule-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.rule-section-head .rule-section-title {
+  margin: 0;
+}
+.rule-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+  margin: 6px 0 8px;
+}
+.rule-tabs button {
+  justify-content: center;
+}
 .rule-section-title {
   margin: 0 0 3px;
   font-size: 12px;
@@ -2340,6 +2375,67 @@ input[type="time"] {
 }
 .rule-section .note {
   margin-top: 13px;
+}
+.code-preview {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ink-bg);
+  overflow: hidden;
+}
+.code-preview summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary);
+}
+.code-preview[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+.code-preview pre,
+#rule-action-command {
+  margin: 0;
+  padding: 11px 13px;
+  border: 0;
+  background: var(--paper);
+  color: var(--text);
+  font: 11.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.code-preview pre {
+  max-height: 190px;
+}
+.code-editor-wrap {
+  margin-top: 4px;
+}
+#rule-action-command {
+  display: block;
+  width: 100%;
+  min-height: 148px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  resize: vertical;
+}
+#rule-action-command:focus-visible {
+  outline: 2px solid var(--bright);
+  outline-offset: 1px;
+}
+.code-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.schedule-time {
+  display: flex;
+  gap: 7px;
 }
 .form-stat {
   margin-block: 6px;

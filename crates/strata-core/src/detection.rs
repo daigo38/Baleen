@@ -608,7 +608,6 @@ fn is_core_system_app(owner: &str, apps: &[&StorageItem]) -> bool {
 pub fn package_store_advice(
     items: &[StorageItem],
     ignored: &AHashSet<String>,
-    eligible_ids: &AHashSet<String>,
     excluded_ids: &AHashSet<String>,
 ) -> Vec<Advice> {
     let mut candidates: Vec<&StorageItem> = items
@@ -616,10 +615,9 @@ pub fn package_store_advice(
         .filter(|item| {
             item.cleanup == Some(Cleanup::Cache)
                 && !ignored.contains(&item.id)
-                && !eligible_ids.contains(&item.id)
                 && !excluded_ids.contains(&item.id)
                 && !LocalStore::protects(&item.path)
-                && item.bytes >= 256 * MIB
+                && item.bytes >= 100 * MIB
                 && (is_package_store_kind(&item.kind) || is_package_store_owner(&item.owner))
         })
         .collect();

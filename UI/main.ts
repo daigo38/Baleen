@@ -14,7 +14,6 @@ import type {
   Review,
   Rule,
   RuleAction,
-  ScheduleKind,
   Snapshot,
   Trigger,
   ViewState,
@@ -381,10 +380,12 @@ function openRule(
   push({ name: "rule", rule: initialRule(trigger, target, rawItems(), owner, action) });
 }
 const ruleSelectIds = new Set([
-  "rule-trigger",
+  "rule-category",
+  "rule-condition",
   "rule-target",
   "rule-storage-owner",
   "rule-schedule-kind",
+  "rule-action-mode",
   "rule-action",
   "rule-action-target",
   "rule-action-owner",
@@ -694,11 +695,6 @@ function click(action: string, value: string, el: HTMLElement) {
       v.cleanupOnly = !v.cleanupOnly;
       renderBody();
       break;
-    case "eligible-all":
-      metric("storage", [], true);
-      v.cleanupOnly = true;
-      renderBody();
-      break;
     case "remove-filter":
       v.filters.splice(Number(value), 1);
       render();
@@ -857,10 +853,9 @@ function click(action: string, value: string, el: HTMLElement) {
     case "review-basket":
       choose(rawItems().filter((i) => basket.has(i.id)));
       break;
-    case "candidates":
-    case "candidates-all": {
+    case "candidates": {
       const ids = new Set(s.plans.storage.filter((a) => a.type === "storage").flatMap((a) => a.itemIDs));
-      choose((action === "candidates" ? scopeData.items : rawItems()).filter((i) => ids.has(i.id)));
+      choose(scopeData.items.filter((i) => ids.has(i.id)));
       break;
     }
     case "review-one":
@@ -904,6 +899,14 @@ function click(action: string, value: string, el: HTMLElement) {
     case "copy-consult":
       copyConsultPrompt(value);
       break;
+    case "advice-trash": {
+      const item = findAdvice(value);
+      if (!item) break;
+      choose(
+        rawItems().filter((i) => item.itemIDs.includes(i.id) && !!i.cleanup),
+      );
+      break;
+    }
     case "advice-quit":
       confirmAdviceProcess(value, false);
       break;
@@ -956,6 +959,18 @@ function click(action: string, value: string, el: HTMLElement) {
       else send("rule", { rule: { ...rule, enabled: !rule.enabled } });
       break;
     }
+    case "rule-category":
+    case "rule-action-mode":
+      if (l?.name === "rule") {
+        const input = document.getElementById(action) as HTMLInputElement | null;
+        if (input) input.value = value;
+        const current = readRule(l.rule);
+        if (current) {
+          l.rule = current;
+          drawSheet();
+        }
+      }
+      break;
     case "save-rule":
       if (l?.name === "rule") {
         const rule = readRule(l.rule);
@@ -964,8 +979,8 @@ function click(action: string, value: string, el: HTMLElement) {
       break;
     case "delete-rule":
       info({
-        title: "ルールを削除しますか？",
-        body: note("ルールによる監視を止め、調整中の優先度を戻します。"),
+        title: "オートメーションを削除しますか？",
+        body: note("オートメーションによる監視を止め、調整中の優先度を戻します。"),
         foot: button("back", "キャンセル") + button("remove-rule", "削除する", "Trash2", value, "danger"),
       });
       break;
@@ -974,6 +989,12 @@ function click(action: string, value: string, el: HTMLElement) {
       break;
     case "setting":
       send("setting", { id: value, value: el.getAttribute("aria-checked") !== "true" });
+      break;
+    case "check-update":
+      send("check-update");
+      break;
+    case "install-update":
+      send("install-update");
       break;
     case "add-folder":
       closeSheet();
@@ -1116,70 +1137,10 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (l?.name === "rule" && ruleSelectIds.has(el.id)) {
-    const old = l.rule;
-    const current = readRule(old) ?? old;
-    if (el.id === "rule-trigger") {
-      const trigger = el.value as Trigger;
-      const previous = old.trigger;
-      const kind = (t: Trigger) => t === "storage" || t === "storageDelta";
-      const app = (t: Trigger) => t === "cpu" || t === "memoryDelta";
-      const target = kind(trigger)
-        ? kind(previous)
-          ? current.target
-          : "キャッシュ"
-        : app(trigger)
-          ? app(previous)
-            ? current.target
-            : ""
-          : "";
-      const owner = kind(trigger) && kind(previous) ? current.storageOwner : undefined;
-      const base = initialRule(trigger, target, rawItems(), owner, current.action);
-      const process = (a: RuleAction) => a === "throttle" || a === "quit";
-      l.rule = {
-        ...base,
-        id: old.id,
-        enabled: old.enabled,
-        last: old.last,
-        actionTarget: process(current.action) || current.action === "trash" ? current.actionTarget : undefined,
-        actionOwner: current.action === "trash" ? current.actionOwner : undefined,
-        actionOwnerID: process(current.action) || current.action === "trash" ? current.actionOwnerID : undefined,
-        actionMinAgeDays:
-          current.action === "trash" ? current.actionMinAgeDays ?? base.actionMinAgeDays : undefined,
-        ownerID:
-          app(trigger) && app(previous) && current.target === target ? current.ownerID : undefined,
-      };
-      drawSheet();
-    } else if (el.id === "rule-schedule-kind") {
-      const scheduleKind = el.value as ScheduleKind;
-      l.rule = {
-        ...current,
-        scheduleKind,
-        scheduleHour: current.scheduleHour ?? old.scheduleHour ?? 3,
-        scheduleMinute: current.scheduleMinute ?? old.scheduleMinute ?? 0,
-        intervalMinutes: current.intervalMinutes ?? old.intervalMinutes ?? 60,
-      };
-      drawSheet();
-    } else if (el.id === "rule-action") {
-      const action = el.value as RuleAction;
-      const previous = old.action ?? "notify";
-      const process = (a: RuleAction) => a === "throttle" || a === "quit";
-      const compatibleTarget = action === "trash" ? previous === "trash" : process(previous);
-      l.rule = {
-        ...current,
-        action,
-        actionTarget: action === "notify" || !compatibleTarget ? undefined : current.actionTarget,
-        actionOwner: action === "trash" && previous === "trash" ? current.actionOwner : undefined,
-        actionOwnerID:
-          action === "notify" || !compatibleTarget ? undefined : current.actionOwnerID,
-        actionMinAgeDays:
-          action === "trash"
-            ? (previous === "trash" ? current.actionMinAgeDays : undefined) ?? 7
-            : undefined,
-      };
-      drawSheet();
-    } else {
+    const current = readRule(l.rule);
+    if (current) {
       l.rule = current;
-      if (el.id === "rule-target" || el.id === "rule-storage-owner") drawSheet();
+      drawSheet();
     }
     return;
   }
@@ -1241,6 +1202,7 @@ function complete() {
   closeSheet();
 }
 window.strataEvent = (e: Event) => {
+  if (!s && e.type !== "init" && e.type !== "failure" && e.type !== "message") return;
   switch (e.type) {
     case "init":
       s = e.payload;
@@ -1286,6 +1248,10 @@ window.strataEvent = (e: Event) => {
       if (v.page !== "map" || !v.frozen) render();
       break;
     }
+    case "update":
+      s.update = e.payload;
+      if (v.page === "settings") renderBody();
+      break;
     case "failure":
       if (layer()?.name === "acting" || layer()?.name === "waiting" || layer()?.name === "browsing") layers.pop();
       info({ title: "処理を完了できませんでした", body: note(e.payload, true), foot: button("close", "閉じる") });
@@ -1354,5 +1320,8 @@ window.strataEvent = (e: Event) => {
       break;
   }
 };
-window.addEventListener("error", (e) => send("ui-error", { error: e.message }));
+window.addEventListener("error", (e) => {
+  const loc = e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno}:${e.colno})` : "";
+  send("ui-error", { error: `${e.message || "Unknown error"}${loc}` });
+});
 send("ready");

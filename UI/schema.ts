@@ -162,6 +162,14 @@ export type Settings = {
   age: number;
   notify: boolean;
   menu: boolean;
+  autoUpdate: boolean;
+};
+export type UpdateState = {
+  status: "idle" | "unconfigured" | "checking" | "up-to-date" | "available" | "downloading" | "error";
+  version?: string;
+  build?: number;
+  notes?: string;
+  message?: string;
 };
 export type Trigger =
   | "storage"
@@ -173,7 +181,7 @@ export type Trigger =
   | "freeDelta"
   | "storageDelta"
   | "schedule";
-export type RuleAction = "notify" | "throttle" | "quit" | "trash";
+export type RuleAction = "notify" | "throttle" | "quit" | "trash" | "delete" | "command";
 export type ScheduleKind = "daily" | "interval";
 export type SuggestedRule = {
   trigger: Trigger;
@@ -222,6 +230,7 @@ export type Rule = {
   actionOwner?: string;
   actionOwnerID?: string;
   actionMinAgeDays?: number;
+  actionCommand?: string;
   last?: number;
   storageOwner?: string;
   ownerID?: string;
@@ -265,6 +274,8 @@ export type Snapshot = {
   chip: string;
   computer: string;
   computerIcon?: string;
+  appVersion: string;
+  update: UpdateState;
   scan?: Scan;
   live?: Live;
   settings: Settings;
@@ -316,7 +327,8 @@ export type Event =
   | { type: "purging"; payload: boolean }
   | { type: "inspect-item"; payload: string }
   | { type: "inspect-process"; payload: ProcessRow }
-  | { type: "reviewing"; payload: string[] };
+  | { type: "reviewing"; payload: string[] }
+  | { type: "update"; payload: UpdateState };
 
 declare global {
   interface Window {

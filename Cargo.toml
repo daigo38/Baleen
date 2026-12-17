@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/strata-platform", "crates/strata-core", "crates/strata-cli", "crates/strata-app"]
+members = ["crates/strata-platform", "crates/strata-core", "crates/strata-cli", "crates/strata-app", "crates/strata-agent"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,9 +27,17 @@ tray-icon = "0.28"
 muda = "0.22"
 rfd = "0.18"
 arboard = "3.7"
+ed25519-dalek = "2"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.dev-release]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+strip = false

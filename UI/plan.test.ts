@@ -6,11 +6,32 @@ import {
   exportSheet,
 } from "./details";
 import { GiB, MiB } from "./model";
-import { needsConsult, planMetrics, planPage, planRanking } from "./plan";
-import type { Advice, ProcessRow, Snapshot } from "./schema";
+import { planMetrics, planPage, planRanking } from "./plan";
+import type { Advice, DataItem, ProcessRow, Snapshot } from "./schema";
 
 function action(type: Advice["type"], extra: Partial<Advice> = {}): Advice {
   return { id: type, type, title: "見直し " + type, reason: "根拠", next: "手順", itemIDs: [], ...extra };
+}
+
+function dataItem(id: string, cleanup?: DataItem["cleanup"]): DataItem {
+  return {
+    id,
+    owner: "uv",
+    name: id,
+    folder: "~/Library/Caches",
+    path: "/tmp/" + id,
+    kind: "cache",
+    device: 1,
+    bytes: GiB,
+    files: 1,
+    shared: 0,
+    logical: GiB,
+    days: 30,
+    recent: 0,
+    cleanup,
+    errors: 0,
+    partial: false,
+  };
 }
 
 function processRow(owner: string, memory: number, cpu?: number, id?: string): ProcessRow {
@@ -37,7 +58,9 @@ function sample(): Snapshot {
     guardAvailable: false,
     chip: "",
     computer: "Mac",
-    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 0, notify: false, menu: false },
+    appVersion: "",
+    update: { status: "idle" },
+    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 0, notify: false, menu: false, autoUpdate: true },
     usage: { last: {}, counts: {} },
     icons: {},
     samples: [],
@@ -95,8 +118,9 @@ test("each tab renders only its group, with the rest accessible through the tab 
     expect([...html.matchAll(/data-advice-type="(\w+)"/g)].map((match) => match[1])).toEqual(
       s.plans[metric].map((a) => a.type),
     );
-    expect(html.includes('data-action="candidates-all"')).toBe(metric === "storage");
-    expect(html.includes('data-setting="age"')).toBe(metric === "storage");
+    expect(html).not.toContain('data-action="candidates-all"');
+    expect(html).not.toContain('data-action="eligible-all"');
+    expect(html.includes('data-setting="age"')).toBe(false);
     expect(html.includes('data-action="evidence"')).toBe(metric === "memory");
     expect(html.includes('data-action="metric" data-value="cpu"')).toBe(metric === "cpu");
   }
@@ -109,18 +133,31 @@ test("detection signals show their own label without changing advice type", () =
   expect(html).toContain('data-advice-type="inspect"');
   expect(html).toContain("Gone のデータが残っています");
 });
-test("inspections and free space checks do not inflate the storage cleanup total", () => {
+test("tab readings show potential savings totals across storage, memory, and CPU", () => {
   const s = sample();
   const html = planPage(s, "storage");
   expect(html).toContain("提案 3 件");
-  expect(html).toContain("140<small>MiB</small>");
-  expect(html).toContain("2 件をまとめて確認");
-  expect(html).toContain("10 GiB");
+  expect(html).toContain("10.1<small>GiB</small>");
+  expect(html).toContain("削減・見直し 3 件");
+  expect(html).toContain("ストレージの最適化");
+  expect(html).not.toContain("件をまとめて確認");
+  expect(html).toContain("1<small>GiB</small>");
+  expect(html).toContain("21<small>%</small>");
+  expect(html).toContain("削減見込み · 1 件");
+
   s.plans.storage = s.plans.storage.filter((a) => a.type !== "storage");
   const onlyChecks = planPage(s, "storage");
   expect(onlyChecks).not.toContain('data-action="candidates-all"');
-  expect(onlyChecks).toContain("整理候補 0 件");
+  expect(onlyChecks).not.toContain('data-action="eligible-all"');
+  expect(onlyChecks).toContain("10<small>GiB</small>");
+  expect(onlyChecks).toContain("削減・見直し 1 件");
   expect(onlyChecks).toContain('data-advice-type="free"');
+
+  s.plans = { storage: [], memory: [], cpu: [] };
+  const emptyHtml = planPage(s, "storage");
+  expect(emptyHtml).toContain("0<small>B</small>");
+  expect(emptyHtml).toContain("0<small>%</small>");
+  expect(emptyHtml).toContain("削減対象なし");
 });
 test("a plan with no recommendation still shows its own measurements and prevention action", () => {
   const s = sample();
@@ -239,12 +276,12 @@ test("package-store and simulators signals, bundled inspect buttons, and suggest
   expect(html).toContain("パッケージキャッシュ");
   expect(html).toContain("シミュレータ");
   expect(html).toContain("キャッシュ増加を監視");
-  expect(html).toContain("予防ルールを作成");
+  expect(html).toContain("オートメーションを作成");
   expect(html.match(/対象を確認/g)).toHaveLength(2);
   expect(html.match(/詳細を見る/g)).toHaveLength(1);
   expect(html).toContain('data-action="advice-rule" data-value="package"');
 });
-test("strategic advice renders in its own top panel with its own signal label", () => {
+test("strategic advice, candidates, and checks share one ordered storage panel with its own signal label", () => {
   const s = sample();
   s.plans.storage = [
     action("inspect", {
@@ -257,14 +294,25 @@ test("strategic advice renders in its own top panel with its own signal label", 
     action("storage", { itemIDs: ["one"], bytes: GiB }),
   ];
   const html = planPage(s, "storage");
-  expect(html).toContain("<h2>全体の方針</h2>");
+  expect(html.match(/<h2>ストレージの最適化<\/h2>/g)).toHaveLength(1);
   expect(html).toContain("外付け退避");
-  expect(html.indexOf("全体の方針")).toBeLessThan(html.indexOf("ストレージの整理候補"));
+  expect(html).not.toContain("全体の方針");
+  expect(html).not.toContain("ストレージの整理候補");
+  expect(html).not.toContain("容量の確認と予防");
+  expect(html).toContain("提案 3 件");
+  expect(html).toContain("1<small>GiB</small>");
+  expect(html).toContain("削減・見直し 1 件");
+  expect(html).not.toContain('data-action="candidates-all"');
+  expect(html).not.toContain('data-action="eligible-all"');
+  expect(html).not.toContain("1 件をまとめて確認");
+  expect(html).not.toContain("整理できる項目を見る");
+  expect(html).not.toContain("移動先はゴミ箱です");
   const strategicAt = html.indexOf("外付け SSD へ逃がす");
   const normalAt = html.indexOf("通常の確認項目");
-  const checksAt = html.indexOf("容量の確認と予防");
+  const candidateAt = html.indexOf("見直し storage");
   expect(strategicAt).toBeGreaterThan(-1);
-  expect(normalAt).toBeGreaterThan(checksAt);
+  expect(normalAt).toBeGreaterThan(strategicAt);
+  expect(candidateAt).toBeGreaterThan(normalAt);
   expect(html.match(/外付け SSD へ逃がす/g)).toHaveLength(1);
 
   s.plans.storage = [
@@ -304,7 +352,7 @@ test("commands, tradeoffs, and sources render with copy buttons and safe links",
   expect(html).toContain("Local note");
   expect(html).not.toContain("javascript:");
 });
-test("consult button renders only for uncovered app advice", () => {
+test("every optimization card offers AI consult regardless of existing guidance", () => {
   const s = sample();
   s.plans.memory = [
     action("memory", { id: "unknown", owner: "MysteryApp", bytes: 2 * GiB }),
@@ -319,21 +367,24 @@ test("consult button renders only for uncovered app advice", () => {
     action("memory", { id: "strategy", owner: "BigPlan", strategic: true }),
     action("memory", { id: "no-owner" }),
   ];
-  const html = planPage(s, "memory");
-  expect(html.match(/data-action="advice-consult"/g)).toHaveLength(1);
-  expect(html).toContain('data-action="advice-consult" data-value="unknown"');
-  expect(html).toContain("対処法を調べる / AI に相談");
-  expect(needsConsult(s.plans.memory[0])).toBe(true);
-  for (const covered of s.plans.memory.slice(1)) expect(needsConsult(covered)).toBe(false);
+  const memory = planPage(s, "memory");
+  expect(memory.match(/data-action="advice-consult"/g)).toHaveLength(s.plans.memory.length);
+  for (const card of s.plans.memory) {
+    expect(memory).toContain(`data-action="advice-consult" data-value="${card.id}"`);
+  }
+  expect(memory).toContain("AI に相談");
 
   s.plans.storage = [
     action("storage", { id: "cleanup", owner: "MysteryApp", itemIDs: ["one"] }),
     action("free", { id: "free-check", owner: "MysteryApp" }),
-    action("inspect", { id: "uncovered-inspect", owner: "MysteryApp" }),
+    action("inspect", { id: "inspect-check", owner: "MysteryApp" }),
   ];
   const storage = planPage(s, "storage");
-  expect(storage.match(/data-action="advice-consult"/g)).toHaveLength(1);
-  expect(storage).toContain('data-action="advice-consult" data-value="uncovered-inspect"');
+  expect(storage.match(/data-action="advice-consult"/g)).toHaveLength(s.plans.storage.length);
+  expect(storage).toContain('data-action="advice-consult" data-value="inspect-check"');
+
+  const cpu = planPage(s, "cpu");
+  expect(cpu.match(/data-action="advice-consult"/g)).toHaveLength(s.plans.cpu.length);
 });
 test("consult sheet builds a Japanese prompt and a safe web search link", () => {
   const s = sample();
@@ -360,6 +411,9 @@ test("consult sheet builds a Japanese prompt and a safe web search link", () => 
   expect(sheet.body).toContain("&quot;App&quot;");
   expect(sheet.body).toContain('data-action="copy-consult" data-value="unknown"');
   expect(sheet.body).toContain("プロンプトをコピー");
+  expect(sheet.body).toContain(
+    "下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。",
+  );
   const expected =
     "https://www.google.com/search?q=" +
     encodeURIComponent('macOS Mystery "App" 軽量化 OR メモリ OR キャッシュ 削減');
@@ -367,6 +421,95 @@ test("consult sheet builds a Japanese prompt and a safe web search link", () => 
   expect(sheet.body).toContain('target="_blank" rel="noopener noreferrer"');
   expect(sheet.body).toContain("Web で対処法を検索");
   expect(consultSearchUrl(advice)).toBe(expected);
+});
+test("consult sheet falls back to kind or title when owner is missing", () => {
+  const s = sample();
+  const byKind = action("inspect", {
+    id: "package",
+    kind: "Python",
+    signal: "package-store",
+    title: "パッケージキャッシュ",
+  });
+  const byTitle = action("inspect", {
+    id: "simulators",
+    signal: "simulators",
+    title: "シミュレータのデータ",
+  });
+  for (const [advice, subject] of [
+    [byKind, "Python"],
+    [byTitle, "シミュレータのデータ"],
+  ] as const) {
+    const prompt = buildConsultPrompt(advice, s);
+    expect(prompt).toContain(`- アプリ: ${subject}`);
+    expect(prompt).not.toContain("不明");
+    const sheet = consultSheet(advice, s);
+    expect(sheet.title).toContain(subject);
+    expect(sheet.body).toContain(
+      "下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。",
+    );
+    expect(sheet.body).toContain(encodeURIComponent(subject));
+    expect(sheet.body).not.toContain("まだありません");
+  }
+});
+test("storage cards move cleanup items to trash directly and inspect cards add it when eligible", () => {
+  const s = sample();
+  s.scan!.items = [
+    dataItem("one", "cache"),
+    dataItem("large", "dependencies"),
+    dataItem("plain"),
+  ];
+  s.plans.storage = [
+    action("storage", { id: "cleanup", itemIDs: ["one"], bytes: GiB }),
+    action("inspect", {
+      id: "package",
+      signal: "package-store",
+      owner: "uv",
+      itemIDs: ["large"],
+      bytes: GiB,
+    }),
+    action("inspect", {
+      id: "plain-inspect",
+      signal: "orphan",
+      owner: "Gone",
+      itemIDs: ["plain"],
+      bytes: GiB,
+    }),
+  ];
+  const html = planPage(s, "storage");
+  expect(html).toContain('data-action="advice-trash" data-value="cleanup"');
+  expect(html).toContain('data-action="advice-trash" data-value="package"');
+  expect(html).not.toContain('data-action="advice-trash" data-value="plain-inspect"');
+  expect(html).not.toContain('data-action="advice" data-value="cleanup"');
+  expect(html).toContain('data-action="advice" data-value="package"');
+  expect(html).toContain("詳細を見る");
+  expect(html).toContain("ゴミ箱へ移動");
+  expect(html).toContain("AI に相談");
+
+  s.scan!.items = [dataItem("large")];
+  const withoutCleanup = planPage(s, "storage");
+  expect(withoutCleanup).not.toContain('data-action="advice-trash" data-value="package"');
+  expect(withoutCleanup).toContain('data-action="advice-trash" data-value="cleanup"');
+});
+test("any memory card with a terminable process offers direct quit", () => {
+  const s = sample();
+  s.live!.rows = [{ ...processRow("Heavy", 2 * GiB, 1), terminable: true }];
+  s.plans.memory = [
+    action("memory", { id: "pressure", signal: "pressure", owner: "Heavy" }),
+    action("memory", { id: "leak", signal: "memory-leak", owner: "Heavy" }),
+    action("memory", { id: "idle", signal: "idle-memory", owner: "Heavy" }),
+    action("memory", { id: "playbook", signal: "playbook", owner: "Heavy" }),
+    action("memory", { id: "plain", owner: "Heavy" }),
+    action("memory", { id: "other", owner: "Different" }),
+  ];
+  const html = planPage(s, "memory");
+  for (const id of ["pressure", "leak", "idle", "playbook", "plain"]) {
+    expect(html).toContain(`data-action="advice-quit" data-value="${id}"`);
+  }
+  expect(html).not.toContain('data-action="advice-quit" data-value="other"');
+  expect(html.match(/data-action="advice-quit"/g)).toHaveLength(5);
+
+  s.live!.rows[0].terminable = false;
+  expect(planPage(s, "memory")).not.toContain('data-action="advice-quit"');
 });
 test("live advice cards offer direct quit and lower-priority actions when safe", () => {
   const s = sample();

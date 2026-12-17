@@ -24,15 +24,26 @@ impl App {
             return;
         }
         if kind == "ui-error" {
-            self.store.log("Interface error", "error", event_values(kind));
+            let detail = obj
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut values = event_values(kind);
+            if !detail.is_empty() {
+                values.insert("detail".to_string(), Value::String(detail.clone()));
+            }
+            self.store.log("Interface error", "error", values);
             if self.testing {
-                let detail = obj
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
                 println!("UI error {detail}");
                 self.exit_code = Some(4);
+                return;
+            }
+            if self.dev_mode && !detail.is_empty() {
+                eprintln!("Strata UI error: {detail}");
+                self.fail(&format!(
+                    "表示を更新できません（{detail}）。ウインドウを一度閉じて開き直してください。"
+                ));
                 return;
             }
             self.fail("表示を更新できません。ウインドウを一度閉じて開き直してください。");
@@ -192,13 +203,15 @@ impl App {
                     self.emit("message", "コマンドをコピーしました。".to_string());
                 }
                 "setting" => self.update_setting(&id, obj.get("value"))?,
+                "check-update" => self.start_update_check(),
+                "install-update" => self.start_update_install(),
                 "add-folder" => self.add_folder(),
                 "rule" => {
                     let Some(rule_value) = obj.get("rule") else {
-                        return Err(Failure::new("ルールを選択してください。"));
+                        return Err(Failure::new("オートメーションを選択してください。"));
                     };
                     if rule_value.is_null() {
-                        return Err(Failure::new("ルールを選択してください。"));
+                        return Err(Failure::new("オートメーションを選択してください。"));
                     }
                     let mut rule: Rule = serde_json::from_value(rule_value.clone())
                         .map_err(|error| Failure::new(error.to_string()))?;
@@ -242,6 +255,10 @@ impl App {
                     self.store.write(&list, "rules")?;
                     self.rules = list;
                     self.evaluator.reset(&rule.id);
+                    if rule.enabled {
+                        self.ensure_agent_running();
+                        self.configure_status();
+                    }
                     let changed_target = old
                         .as_ref()
                         .map(|previous| {
@@ -262,15 +279,15 @@ impl App {
                         "rule",
                         &rule.title(),
                         if rule.enabled {
-                            "ルールを有効にしました。"
+                            "オートメーションを有効にしました。"
                         } else {
-                            "ルールを停止しました。"
+                            "オートメーションを停止しました。"
                         },
                     ));
                     self.refresh(false, false, false);
                     self.emit(
                         "done",
-                        ResultMessage::new("ルールを保存しました。", Some("rules")),
+                        ResultMessage::new("オートメーションを保存しました。", Some("rules")),
                     );
                     if let Some(scan) = self.scan.clone() {
                         self.handle_rules(None, Some(&scan.items));
@@ -282,7 +299,7 @@ impl App {
                 "remove-rule" => {
                     let Some(rule) = self.rules.iter().find(|item| item.id == id).cloned()
                     else {
-                        return Err(Failure::new("ルールが見つかりません。"));
+                        return Err(Failure::new("オートメーションが見つかりません。"));
                     };
                     let list: Vec<Rule> = self
                         .rules
@@ -294,11 +311,15 @@ impl App {
                     self.rules = list;
                     self.evaluator.reset(&id);
                     self.clear_expired(false, Some(&id));
-                    self.record(Activity::simple("rule", &rule.title(), "ルールを削除しました。"));
+                    self.record(Activity::simple(
+                        "rule",
+                        &rule.title(),
+                        "オートメーションを削除しました。",
+                    ));
                     self.refresh(false, false, false);
                     self.emit(
                         "done",
-                        ResultMessage::new("ルールを削除しました。", None),
+                        ResultMessage::new("オートメーションを削除しました。", None),
                     );
                 }
                 _ => {}
@@ -399,6 +420,7 @@ impl App {
                 }
             }
             "guardHistory" => config.guard_history = enabled,
+            "autoUpdate" => config.auto_update = enabled,
             "interval" => {
                 if let Some(number) = value.and_then(Value::as_i64) {
                     if [30, 60, 180, 360, 720, 1440].contains(&number) {
@@ -455,6 +477,9 @@ impl App {
         }
         self.store.write(&config, "settings")?;
         self.settings = config;
+        if key == "menu" && self.settings.menu {
+            self.ensure_agent_running();
+        }
         self.configure_status();
         if key == "guardHistory" {
             self.guard_points = if self.settings.guard_history {

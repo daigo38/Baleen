@@ -337,7 +337,7 @@ export function inspectSelection(sel: Selection, s: Snapshot, v: ViewState, limi
   const add = storage ? rows.filter((i) => i.cleanup) : [];
   const foot = `${allowFocus ? button("focus-map", "マップで絞り込む", "Filter", undefined, "primary") : ""}
     ${storage && add.length && !isGroup ? button("add-lens", "整理に追加（" + add.length + " 件）", "Plus") : ""}
-    ${!storage && !isGroup && owner ? button("rule-owner", "CPU ルール", "ShieldCheck", owner) : ""}
+    ${!storage && !isGroup && owner ? button("rule-owner", "CPU オートメーション", "ShieldCheck", owner) : ""}
     ${storage && !isGroup && scope && (owner || kind) ? button("monitor-selection", "容量を監視", "Bell", kind || "") : ""}`;
   return {
     title: sel.title,
@@ -480,7 +480,7 @@ export function processSheet(row: ProcessRow, s: Snapshot): Sheet {
     ${row.adjustable ? `<p>優先度を下げると、ほかの作業に CPU を譲りやすくなります。ディスクやネットワークの処理も遅くなる場合があります。</p>` : ""}
     ${row.terminable ? "<p>アプリを通常終了すると、このアプリのすべてのウインドウが閉じます。作業を保存してから実行してください。</p>" : ""}
     ${!row.terminable && !row.adjustable ? note("システムや管理対象外のプロセスは確認のみです。関連するアプリやツールから操作してください。") : ""}
-    <div class="inline-buttons">${button("rule-owner", "CPU の監視ルール", "ShieldCheck", row.owner, "quiet")}
+    <div class="inline-buttons">${button("rule-owner", "CPU のオートメーション", "ShieldCheck", row.owner, "quiet")}
     </div>`,
     foot: adjust + (row.terminable ? button("confirm-quit", "アプリを終了", "Power", key) : ""),
   };
@@ -600,7 +600,7 @@ export function scopeSheet(s: Snapshot, v: ViewState, selected: DataItem[]): She
     body: `<h3>メモリ</h3><p class="spaced">Mac 全体の値はアプリ使用分の推定値と固定・圧縮メモリの合計です。プロセス別の推定値には、圧縮済みやスワップに退避したページも含まれます。合計が物理メモリを超える場合があります。</p>
    <h3>CPU</h3><p class="spaced">すべてのコアを使い切った状態を 100% とします。各プロセスの CPU 時間の差を経過時間とコア数で割ります。起動直後や終了したプロセスの分は総量と一致しません。</p>
    ${note("今回読み取れなかったプロセスは " + (live?.skipped ?? 0) + " 件です。保護されたプロセスは操作できません。")}
-   <p class="spaced">ウインドウ表示中は約3秒ごとに計測します。閉じている間は、ルールかメニューバーが有効な場合に約10秒ごとに計測します。グラフの空白は記録のない時間です。</p>
+   <p class="spaced">ウインドウ表示中は約3秒ごとに計測します。閉じている間は、オートメーションかメニューバーが有効な場合に約10秒ごとに計測します。グラフの空白は記録のない時間です。</p>
    <p>プロセスは実行ファイルや作業フォルダから分類した推定値です。前面にした回数は Strata の起動中に記録します。</p>`,
   };
 }
@@ -634,12 +634,16 @@ export function evidenceSheet(s: Snapshot): Sheet {
     foot: button("new-trigger", "警告を監視", "ShieldCheck", "pressure", "primary"),
   };
 }
+function consultSubject(a: Advice) {
+  return a.owner || a.kind || a.title;
+}
+
 export function consultSearchUrl(a: Advice) {
-  return `https://www.google.com/search?q=${encodeURIComponent(`macOS ${a.owner || ""} 軽量化 OR メモリ OR キャッシュ 削減`)}`;
+  return `https://www.google.com/search?q=${encodeURIComponent(`macOS ${consultSubject(a)} 軽量化 OR メモリ OR キャッシュ 削減`)}`;
 }
 
 export function buildConsultPrompt(a: Advice, s: Snapshot) {
-  const owner = a.owner || "不明";
+  const owner = consultSubject(a);
   const category =
     a.kind || (a.type === "memory" || a.type === "cpu" ? metricLabel[a.type] : metricLabel.storage);
   const observed = `${a.title}${a.bytes ? `（${size(a.bytes)}）` : ""}`;
@@ -660,8 +664,8 @@ export function consultSheet(a: Advice, s: Snapshot): Sheet {
   const prompt = buildConsultPrompt(a, s);
   const search = consultSearchUrl(a);
   return {
-    title: `${a.owner || "このアプリ"} の対処法を調べる`,
-    body: `<p class="spaced">このアプリ向けの軽量化レシピはまだありません。下のプロンプトを AI に渡すか、Web で対処法を検索できます。</p>
+    title: `${consultSubject(a)} の対処法を調べる`,
+    body: `<p class="spaced">下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。</p>
     <pre class="consult-prompt selectable">${esc(prompt)}</pre>
     <div class="consult-actions">${button("copy-consult", "プロンプトをコピー", "Copy", a.id, "primary")}<a class="button quiet" href="${esc(search)}" target="_blank" rel="noopener noreferrer">${icon("Search", 15)}Web で対処法を検索${icon("ExternalLink", 12)}</a></div>`,
   };

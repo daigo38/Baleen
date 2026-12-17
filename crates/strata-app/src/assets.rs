@@ -61,6 +61,26 @@ impl Assets {
         Err("画面のファイルがありません。アプリをビルドし直してください。".to_string())
     }
 
+    pub fn fingerprint(&self) -> Option<u64> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        use std::time::UNIX_EPOCH;
+        let dir = self.dir.as_ref()?;
+        let mut hasher = DefaultHasher::new();
+        for (name, _, _) in FILES {
+            let metadata = std::fs::metadata(dir.join(name)).ok()?;
+            name.hash(&mut hasher);
+            metadata.len().hash(&mut hasher);
+            let modified = metadata.modified().ok()?;
+            modified
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos()
+                .hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
+
     pub fn response(&self, request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         let path = request.uri().path();
         let name = match path.trim_start_matches('/') {

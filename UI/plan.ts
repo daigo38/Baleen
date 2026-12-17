@@ -10,10 +10,8 @@ import {
   metricIcon,
   metricLabel,
   ownerIcon,
-  pressureLabel,
 } from "./visual";
 import { count, format, percent, size, total } from "./model";
-import { ageSelector } from "./pages";
 
 export const planMetrics: Metric[] = ["storage", "memory", "cpu"];
 
@@ -35,6 +33,12 @@ const signalLabels: Record<string, string> = {
   "shared-store": "共有ストア化",
   playbook: "軽量化レシピ",
 };
+
+export function trashableItems(a: Advice, s: Snapshot) {
+  return (s.scan?.items ?? []).filter(
+    (item) => a.itemIDs.includes(item.id) && !!item.cleanup,
+  );
+}
 
 function liveRow(a: Advice, s: Snapshot, predicate: (row: ProcessRow) => boolean) {
   if (a.type !== "memory" && a.type !== "cpu") return undefined;
@@ -58,18 +62,6 @@ function playbookMeta(a: Advice) {
       : `<span class="rec-source">${esc(a.sourceLabel)}</span>`
     : "";
   return `<div class="rec-meta">${a.tradeoff ? `<span class="rec-tradeoff">${esc(a.tradeoff)}</span>` : ""}${source}</div>`;
-}
-
-export function needsConsult(a: Advice): boolean {
-  return (
-    a.type !== "storage" &&
-    a.type !== "free" &&
-    !a.strategic &&
-    a.signal !== "playbook" &&
-    !a.command &&
-    !a.sourceUrl &&
-    !!a.owner
-  );
 }
 
 function suggestion(a: Advice, s: Snapshot) {
@@ -108,53 +100,115 @@ function suggestion(a: Advice, s: Snapshot) {
     : "";
   const meta = playbookMeta(a);
   const quitRow =
-    a.signal === "idle-memory" ? liveRow(a, s, (row) => row.terminable) : undefined;
+    a.type === "memory" ? liveRow(a, s, (row) => row.terminable) : undefined;
   const lowerRow =
-    a.signal === "background-cpu" || a.id === "load"
-      ? liveRow(a, s, (row) => row.adjustable && !row.limited)
-      : undefined;
+    a.type === "cpu" ? liveRow(a, s, (row) => row.adjustable && !row.limited) : undefined;
   const direct = quitRow
     ? button("advice-quit", "通常終了", "Power", a.id, "soft")
     : lowerRow
       ? button("advice-lower", "優先度を下げる", "Gauge", a.id, "soft")
+      : "";
+  const primary =
+    type === "storage"
+      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft")
+      : button("advice", text, glyph, a.id, "soft");
+  const inspectTrash =
+    type === "inspect" && trashableItems(a, s).length > 0
+      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft")
       : "";
   return `<article class="recommendation" data-advice-type="${type}">
     <div class="rec-icon">${emblem}</div><div class="rec-body">
       <div class="rec-labels">${chip(label, type === "storage" ? "blue" : type === "inspect" ? "" : type === "memory" ? "green" : type === "free" ? "orange" : "violet")}${value ? `<b>${value}</b>` : ""}</div>
       <h3>${esc(a.title)}</h3><p>${esc(a.reason)} ${esc(a.next)}</p>
       ${command}${meta}
-      <div class="rec-buttons">${button("advice", text, glyph, a.id, "soft")}
+      <div class="rec-buttons">${primary}
       ${direct}
-      ${needsConsult(a) ? button("advice-consult", "対処法を調べる / AI に相談", "Sparkles", a.id, "quiet") : ""}
-      ${button("advice-rule", a.suggestedRule?.label || "予防ルールを作成", "ShieldCheck", a.id, "quiet")}</div>
+      ${inspectTrash}
+      ${button("advice-consult", "AI に相談", "Sparkles", a.id, "quiet")}
+      ${button("advice-rule", a.suggestedRule?.label || "オートメーションを作成", "ShieldCheck", a.id, "quiet")}</div>
     </div></article>`;
 }
 
 type LiveMetric = Exclude<Metric, "storage">;
 
-function summary(s: Snapshot, metric: Metric, candidates: Advice[]) {
+function storageTotal(items: Advice[]) {
+  const concrete = items.filter((a) => !a.strategic);
+  const source = concrete.length ? concrete : items;
+  const bytes = total(source, (a) => a.bytes ?? 0);
+  const uniqueItems = new Set(source.flatMap((a) => a.itemIDs));
+  return { bytes, count: uniqueItems.size || items.length };
+}
+
+function memorySavings(s: Snapshot, items: Advice[]) {
+  const byOwner = new Map<string, number>();
+  let unowned = 0;
+  for (const a of items) {
+    const liveBytes = a.owner
+      ? total(
+          (s.live?.rows ?? []).filter((row) => row.owner === a.owner),
+          (row) => row.memory,
+        )
+      : 0;
+    const value = a.bytes ?? liveBytes;
+    if (a.owner) {
+      byOwner.set(a.owner, Math.max(byOwner.get(a.owner) ?? 0, value));
+    } else {
+      unowned += value;
+    }
+  }
+  const bytes = total([...byOwner.values()], (v) => v) + unowned;
+  return { bytes, owners: byOwner.size || items.length };
+}
+
+function cpuSavings(s: Snapshot, items: Advice[]) {
+  const byOwner = new Map<string, number>();
+  for (const a of items) {
+    if (!a.owner) continue;
+    const liveCpu = total(
+      (s.live?.rows ?? []).filter((row) => row.owner === a.owner),
+      (row) => row.cpu ?? 0,
+    );
+    byOwner.set(a.owner, Math.max(byOwner.get(a.owner) ?? 0, liveCpu));
+  }
+  const value = Math.min(
+    100,
+    total([...byOwner.values()], (v) => v),
+  );
+  return { value, owners: byOwner.size || items.length };
+}
+
+function summary(s: Snapshot, metric: Metric, items: Advice[]) {
   const live = s.live;
   switch (metric) {
-    case "storage":
-      return [
-        s.scan ? size(total(candidates, (a) => a.bytes ?? 0)) : "—",
-        s.scan ? "整理候補 " + count(total(candidates, (a) => a.itemIDs.length)) + " 件" : "未スキャン",
-      ];
-    case "memory":
-      return [live ? size(live.used) : "—", live ? pressureLabel[live.pressure] : "計測中"];
-    case "cpu":
-      return [percent(live?.cpu), live?.cpu == null ? "計測中" : count(live.cores.length) + " コア"];
+    case "storage": {
+      if (!s.scan) return ["—", "未スキャン"];
+      if (!items.length) return ["0 B", "削減対象なし"];
+      const { bytes, count: n } = storageTotal(items);
+      return [size(bytes), "削減・見直し " + count(n) + " 件"];
+    }
+    case "memory": {
+      if (!live) return ["—", "計測中"];
+      if (!items.length) return ["0 B", "削減対象なし"];
+      const { bytes, owners } = memorySavings(s, items);
+      return [size(bytes), "削減見込み · " + count(owners) + " 件"];
+    }
+    case "cpu": {
+      if (live?.cpu == null) return ["—", "計測中"];
+      if (!items.length) return ["0%", "削減対象なし"];
+      const { value, owners } = cpuSavings(s, items);
+      return [percent(value), "削減見込み · " + count(owners) + " 件"];
+    }
   }
 }
 
-function readings(s: Snapshot, metric: Metric, candidates: Advice[]) {
-  const [amount, caption] = summary(s, metric, candidates);
+function readings(s: Snapshot, metric: Metric, items: Advice[]) {
+  const [amount, caption] = summary(s, metric, items);
   const [whole, unit] = amount.replace("%", " %").split(" ");
   return `<strong>${esc(whole)}${unit ? `<small>${esc(unit)}</small>` : ""}</strong>
-    <span class="plan-caption">${metric === "memory" && s.live ? `<span class="pressure ${s.live.pressure}" title="メモリプレッシャー">${esc(caption)}</span>` : esc(caption)}</span>`;
+    <span class="plan-caption">${esc(caption)}</span>`;
 }
 
-function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>, candidates: Advice[]) {
+function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>) {
   return `<div class="plan-tabs" role="tablist" aria-label="最適化の対象">
     ${planMetrics
       .map(
@@ -163,50 +217,24 @@ function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>, c
       <span class="plan-tab-title">${icon(metricIcon[m], 18, 2)}${metricLabel[m]}
         <span class="plan-total">提案 ${count(groups[m].length)} 件</span>
       </span>
-      <span class="plan-reading">${readings(s, m, candidates)}</span>
+      <span class="plan-reading">${readings(s, m, groups[m])}</span>
     </button>`,
       )
       .join("")}
   </div>`;
 }
 
-function storagePlan(s: Snapshot, grouped: Advice[], candidates: Advice[]) {
-  const n = total(candidates, (a) => a.itemIDs.length);
-  const strategic = grouped.filter((a) => a.strategic);
-  const checks = grouped.filter((a) => a.type !== "storage" && !a.strategic);
-  return `${
-    strategic.length
-      ? `<section class="panel plan-panel">
-    <div class="panel-title"><h2>全体の方針</h2>${chip("構造的な見直し")}</div>
-    ${strategic.map((a) => suggestion(a, s)).join("")}
-  </section>`
-      : ""
-  }<section class="panel plan-panel">
-    <div class="panel-title"><div class="panel-name"><h2>ストレージの整理候補</h2>${ageSelector(s.settings)}</div>
-      ${
-        n
-          ? button("candidates-all", count(n) + " 件をまとめて確認", "List", undefined, "primary")
-          : s.scan
-            ? button("eligible-all", "整理できる項目を見る", "List")
-            : ""
-      }</div>
+function storagePlan(s: Snapshot, grouped: Advice[]) {
+  return `<section class="panel plan-panel">
+    <div class="panel-title"><h2>ストレージの最適化</h2></div>
     ${
-      candidates.length
-        ? candidates.map((a) => suggestion(a, s)).join("")
+      grouped.length
+        ? grouped.map((a) => suggestion(a, s)).join("")
         : s.scan
-          ? empty("CircleCheck", "条件に合う整理候補はありません", "日数を変えると、対象を再計算します。")
-          : empty("HardDrive", "スキャンが終わると整理候補が表示されます")
+          ? empty("CircleCheck", "現在、提案はありません", "")
+          : empty("HardDrive", "スキャンが終わると提案が表示されます")
     }
-    ${n ? `<div class="subnote">${icon("Info", 14)}移動先はゴミ箱です。空き容量を増やすには、実行履歴で対象を確認してから完全に削除してください。</div>` : ""}
   </section>
-  ${
-    checks.length
-      ? `<section class="panel plan-panel">
-    <div class="panel-title"><h2>容量の確認と予防</h2>${chip("整理候補には含みません")}</div>
-    ${checks.map((a) => suggestion(a, s)).join("")}
-  </section>`
-      : ""
-  }
   ${s.settings.ignore.length ? `<section class="panel"><div class="panel-title"><h2>提案から除外した項目</h2>${button("ignored", count(s.settings.ignore.length) + " 件を管理", "List")}</div></section>` : ""}`;
 }
 
@@ -295,11 +323,10 @@ function livePlan(s: Snapshot, metric: LiveMetric, items: Advice[]) {
 
 export function planPage(s: Snapshot, selected: Metric) {
   const groups = s.plans;
-  const candidates = groups.storage.filter((a) => a.type === "storage");
   return (
-    tabs(s, selected, groups, candidates) +
+    tabs(s, selected, groups) +
     `<div id="plan-content" class="${selected}" role="tabpanel" aria-labelledby="plan-tab-${selected}">
-      ${selected === "storage" ? storagePlan(s, groups.storage, candidates) : livePlan(s, selected, groups[selected])}
+      ${selected === "storage" ? storagePlan(s, groups.storage) : livePlan(s, selected, groups[selected])}
     </div>`
   );
 }
@@ -308,7 +335,7 @@ export function planPage(s: Snapshot, selected: Metric) {
 export function updatePlanReadings(board: HTMLElement, s: Snapshot, selected: Metric) {
   for (const metric of ["memory", "cpu"] as const) {
     const node = board.querySelector("#plan-tab-" + metric + " .plan-reading");
-    if (node) node.innerHTML = readings(s, metric, []);
+    if (node) node.innerHTML = readings(s, metric, s.plans[metric]);
   }
   const rows = board.querySelector(".plan-rows");
   if (selected !== "storage" && rows && !rows.matches(":hover,:focus-within"))

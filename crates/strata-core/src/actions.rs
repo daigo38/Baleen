@@ -7,8 +7,11 @@ use ahash::AHashSet;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 use strata_platform::{
     current_uid, is_background_priority, process_cwd, process_exists, process_info,
     process_open_paths, processes, restore_no_overwrite, set_background_priority, trash_dir,
@@ -534,6 +537,56 @@ impl CleanupService {
         Ok(event)
     }
 
+    /// Permanently removes an eligible cleanup item after applying the same
+    /// safety review as a move to the Trash.
+    pub fn delete(&self, item: &StorageItem) -> Result<Activity, Failure> {
+        let check = self.review(std::slice::from_ref(item));
+        if !check.allowed() {
+            let message = check
+                .lines
+                .first()
+                .and_then(|line| line.block.clone())
+                .unwrap_or_else(|| "対象を確認できません。".to_string());
+            return Err(Failure::new(message));
+        }
+        if item.cleanup.is_none() || LocalStore::protects(&item.path) {
+            return Err(Failure::new("保護対象のため削除できません。"));
+        }
+        let Some(before) = item.identity else {
+            return Err(Failure::new("削除前にフォルダが変わりました。"));
+        };
+        if before.is_link
+            || item.path.is_empty()
+            || !safe_path(&item.path)
+            || FileIdentity::from_path(&item.path) != Some(before)
+        {
+            return Err(Failure::new("削除前にフォルダが変わりました。"));
+        }
+        let result = if before.is_dir {
+            std::fs::remove_dir_all(&item.path)
+        } else {
+            std::fs::remove_file(&item.path)
+        };
+        if let Err(error) = result {
+            return Err(Failure::new(error.to_string()));
+        }
+        if FileIdentity::from_path(&item.path).is_some() {
+            return Err(Failure::new("削除結果を確認できませんでした。"));
+        }
+        let mut event = Activity::new(
+            "delete",
+            &format!("{} · {}", item.owner, item.name),
+            "完全に削除しました。",
+            Some(item.bytes),
+            None,
+            false,
+            epoch(),
+        );
+        event.restored = false;
+        event.purged = true;
+        Ok(event)
+    }
+
     pub fn purge_confirmed(&self, event: &Activity) -> Result<Activity, Failure> {
         let Some(record) = event.record.as_ref() else {
             return Err(Failure::new(
@@ -659,6 +712,131 @@ impl CleanupService {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct TrashOutcome {
+    pub moved_ids: Vec<String>,
+    pub moved_bytes: u64,
+    pub failed: usize,
+    pub history_error: bool,
+    pub first_error: Option<String>,
+}
+
+/// Moves rule-selected items to the Trash while journaling every result to history.
+pub struct TrashAction;
+
+impl TrashAction {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn move_items<F>(&self, items: &[StorageItem], mut append: F) -> TrashOutcome
+    where
+        F: FnMut(&Activity) -> Result<(), Failure>,
+    {
+        let cleaner = CleanupService::new();
+        let mut outcome = TrashOutcome::default();
+        for item in items {
+            let result = cleaner.send_with_journal(item, |event| append(event));
+            match result {
+                Ok(_) => {
+                    outcome.moved_ids.push(item.id.clone());
+                    outcome.moved_bytes += item.bytes;
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.first_error.is_none() {
+                        outcome.first_error = Some(error.message.clone());
+                    }
+                    let event = Activity::new(
+                        "trash",
+                        &item.name,
+                        &error.message,
+                        None,
+                        None,
+                        true,
+                        epoch(),
+                    );
+                    if append(&event).is_err() {
+                        outcome.history_error = true;
+                        break;
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
+
+impl Default for TrashAction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DeleteOutcome {
+    pub deleted_ids: Vec<String>,
+    pub deleted_bytes: u64,
+    pub failed: usize,
+    pub history_error: bool,
+    pub first_error: Option<String>,
+}
+
+/// Permanently removes rule-selected cleanup items while journaling every result to history.
+pub struct DeleteAction;
+
+impl DeleteAction {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn delete_items<F>(&self, items: &[StorageItem], mut append: F) -> DeleteOutcome
+    where
+        F: FnMut(&Activity) -> Result<(), Failure>,
+    {
+        let cleaner = CleanupService::new();
+        let mut outcome = DeleteOutcome::default();
+        for item in items {
+            match cleaner.delete(item) {
+                Ok(event) => {
+                    outcome.deleted_ids.push(item.id.clone());
+                    outcome.deleted_bytes += item.bytes;
+                    if append(&event).is_err() {
+                        outcome.history_error = true;
+                        break;
+                    }
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.first_error.is_none() {
+                        outcome.first_error = Some(error.message.clone());
+                    }
+                    let event = Activity::new(
+                        "delete",
+                        &item.name,
+                        &error.message,
+                        None,
+                        None,
+                        true,
+                        epoch(),
+                    );
+                    if append(&event).is_err() {
+                        outcome.history_error = true;
+                        break;
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
+
+impl Default for DeleteAction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limit {
@@ -688,6 +866,187 @@ impl Limit {
 }
 
 pub enum ProcessPolicy {}
+
+#[cfg(unix)]
+struct TempScriptFile {
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for TempScriptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn truncate_command_summary(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= limit {
+        trimmed.to_string()
+    } else {
+        let mut output: String = trimmed.chars().take(limit).collect();
+        output.push('…');
+        output
+    }
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut reader: R) -> Receiver<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = reader.read_to_end(&mut buffer);
+        let _ = sender.send(String::from_utf8_lossy(&buffer).into_owned());
+    });
+    receiver
+}
+
+/// Executes an automation script. A script starting with `#!` runs directly
+/// through its interpreter (so Python, Bun, Node, Ruby, Swift and others work);
+/// other scripts run with `/bin/sh -c`.
+pub fn run_automation_script(
+    script: &str,
+    envs: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<String, Failure> {
+    if script.trim().is_empty() {
+        return Err(Failure::new("実行するコードが空です。"));
+    }
+    #[cfg(unix)]
+    let mut temp: Option<TempScriptFile> = None;
+    #[cfg(not(unix))]
+    let temp: Option<()> = None;
+    let mut command;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let trimmed = script.trim_start();
+        if trimmed.starts_with("#!") {
+            let path = std::env::temp_dir().join(format!("strata-automation-{}.script", new_uuid()));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true).mode(0o700);
+            let mut file = options
+                .open(&path)
+                .map_err(|error| Failure::new(format!("一時ファイルを作成できませんでした: {error}")))?;
+            let guard = TempScriptFile { path: path.clone() };
+            file.write_all(trimmed.as_bytes())
+                .map_err(|error| Failure::new(format!("コードを書き込めませんでした: {error}")))?;
+            let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            drop(file);
+            temp = Some(guard);
+            command = Command::new(&path);
+        } else {
+            command = Command::new("/bin/sh");
+            command.arg("-c").arg(script);
+        }
+    }
+    #[cfg(windows)]
+    {
+        command = Command::new("cmd");
+        command.arg("/C").arg(script);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        command = Command::new("/bin/sh");
+        command.arg("-c").arg(script);
+    }
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| Failure::new(format!("コードを開始できませんでした: {error}")))?;
+    let stdout_reader = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_reader = child.stderr.take().map(spawn_pipe_reader);
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGKILL);
+                    }
+                    let _ = child.kill();
+                    let status = child.wait().ok();
+                    break status;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(temp);
+                return Err(Failure::new(format!(
+                    "コードの終了を確認できませんでした: {error}"
+                )));
+            }
+        }
+    };
+    let collect_wait = if timed_out {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_millis(1500)
+    };
+    let collect = |reader: Option<Receiver<String>>| -> String {
+        reader
+            .and_then(|receiver| receiver.recv_timeout(collect_wait).ok())
+            .unwrap_or_default()
+    };
+    let stdout = collect(stdout_reader);
+    let stderr = collect(stderr_reader);
+    drop(temp);
+    if timed_out {
+        return Err(Failure::new("コードの実行がタイムアウトしました。"));
+    }
+    let Some(status) = status else {
+        return Err(Failure::new("コードの実行を確認できませんでした。"));
+    };
+    if status.success() {
+        let summary = if !stdout.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        Ok(truncate_command_summary(summary, 300))
+    } else {
+        let code = status
+            .code()
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "シグナル".to_string());
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        let detail = truncate_command_summary(detail, 300);
+        if detail.is_empty() {
+            Err(Failure::new(format!(
+                "コードの実行に失敗しました（終了コード {code}）。"
+            )))
+        } else {
+            Err(Failure::new(format!(
+                "コードの実行に失敗しました（終了コード {code}）: {detail}"
+            )))
+        }
+    }
+}
 
 impl ProcessPolicy {
     pub fn valid(pid: i32, start: u64) -> bool {

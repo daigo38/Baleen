@@ -476,96 +476,6 @@ impl Advice {
                     && !LocalStore::protects(&item.path)
             })
             .collect();
-        let mut storage_advice: Vec<Advice> = Vec::new();
-        let mut groups: AHashMap<&'static str, Vec<&StorageItem>> = AHashMap::new();
-        for item in &eligible {
-            let group = match item.cleanup {
-                Some(Cleanup::Cache) => "cache",
-                Some(Cleanup::Dependencies) | Some(Cleanup::Build) | Some(Cleanup::Derived) => {
-                    "workspace"
-                }
-                None => continue,
-            };
-            groups.entry(group).or_default().push(*item);
-        }
-        for (group, mut candidates) in groups {
-            candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-            let primary = candidates[0];
-            let bytes: u64 = candidates.iter().map(|item| item.bytes).sum();
-            let count = candidates.len();
-            let (id, title, next, label) = if group == "workspace" {
-                let title = if count == 1 {
-                    format!("{} の {} を整理", primary.owner, primary.name)
-                } else {
-                    format!("休眠プロジェクトの依存・ビルド（{count} 件）を整理")
-                };
-                let next = match primary.cleanup {
-                    Some(Cleanup::Dependencies) => {
-                        "再開時に依存パッケージを入れ直します。使う予定のあるプロジェクトは残してください。"
-                    }
-                    _ => "次回のビルドで再生成します。古い出力の増加をルールで監視できます。",
-                };
-                (
-                    "clean-workspace".to_string(),
-                    title,
-                    next.to_string(),
-                    "古い成果物を定期整理",
-                )
-            } else {
-                let title = if count == 1 {
-                    format!("{} の {} を整理", primary.owner, primary.name)
-                } else {
-                    format!("再生成できる古いキャッシュ（{count} 件）を整理")
-                };
-                (
-                    "clean-cache".to_string(),
-                    title,
-                    "次回の利用時にキャッシュを作り直します。同じ種類の増加を監視できます。"
-                        .to_string(),
-                    "古いキャッシュを定期整理",
-                )
-            };
-            let mut reason = format!("ファイルの最終参照・更新から {age} 日以上経過しています。");
-            if count > 1 {
-                let top = candidates
-                    .iter()
-                    .take(3)
-                    .map(|item| format!("{} {}", item.owner, number(item.bytes)))
-                    .collect::<Vec<_>>()
-                    .join("、");
-                reason.push_str(&format!("主な内訳は {top} です。"));
-            }
-            storage_advice.push(Advice {
-                id,
-                action: AdviceAction::Storage,
-                title,
-                reason,
-                next,
-                owner: None,
-                kind: Some(primary.kind.as_str().to_string()),
-                item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
-                bytes: Some(bytes),
-                pid: None,
-                signal: None,
-                confidence: None,
-                suggested_rule: Some(SuggestedRule {
-                    trigger: RuleTrigger::Schedule,
-                    target: String::new(),
-                    owner: None,
-                    action: RuleAction::Trash,
-                    label: label.to_string(),
-                    threshold: None,
-                    window_minutes: None,
-                    action_min_age_days: Some(age),
-                }),
-                command: None,
-                tradeoff: None,
-                source_url: None,
-                source_label: None,
-                strategic: false,
-            });
-        }
-        storage_advice.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
         let again = rebuilt
             .iter()
             .copied()
@@ -666,12 +576,105 @@ impl Advice {
         excluded_ids.extend(growth_ids.iter().cloned());
         excluded_ids.extend(churn_ids.iter().cloned());
         excluded_ids.extend(surge_ids.iter().cloned());
-        let package_store = package_store_advice(items, &ignored, &eligible_ids, &excluded_ids);
+        let package_store = package_store_advice(items, &ignored, &excluded_ids);
         let package_ids: AHashSet<String> = package_store
             .iter()
             .flat_map(|advice| advice.item_ids.iter().cloned())
             .collect();
         excluded_ids.extend(package_ids.iter().cloned());
+        let mut storage_advice: Vec<Advice> = Vec::new();
+        let mut groups: AHashMap<&'static str, Vec<&StorageItem>> = AHashMap::new();
+        for item in &eligible {
+            if package_ids.contains(&item.id) {
+                continue;
+            }
+            let group = match item.cleanup {
+                Some(Cleanup::Cache) => "cache",
+                Some(Cleanup::Dependencies) | Some(Cleanup::Build) | Some(Cleanup::Derived) => {
+                    "workspace"
+                }
+                None => continue,
+            };
+            groups.entry(group).or_default().push(*item);
+        }
+        for (group, mut candidates) in groups {
+            candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+            let primary = candidates[0];
+            let bytes: u64 = candidates.iter().map(|item| item.bytes).sum();
+            let count = candidates.len();
+            let (id, title, next, label) = if group == "workspace" {
+                let title = if count == 1 {
+                    format!("{} の {} を整理", primary.owner, primary.name)
+                } else {
+                    format!("休眠プロジェクトの依存・ビルド（{count} 件）を整理")
+                };
+                let next = match primary.cleanup {
+                    Some(Cleanup::Dependencies) => {
+                        "再開時に依存パッケージを入れ直します。使う予定のあるプロジェクトは残してください。"
+                    }
+                    _ => "次回のビルドで再生成します。古い出力の増加をルールで監視できます。",
+                };
+                (
+                    "clean-workspace".to_string(),
+                    title,
+                    next.to_string(),
+                    "古い成果物を定期整理",
+                )
+            } else {
+                let title = if count == 1 {
+                    format!("{} の {} を整理", primary.owner, primary.name)
+                } else {
+                    format!("再生成できる古いキャッシュ（{count} 件）を整理")
+                };
+                (
+                    "clean-cache".to_string(),
+                    title,
+                    "次回の利用時にキャッシュを作り直します。同じ種類の増加を監視できます。"
+                        .to_string(),
+                    "古いキャッシュを定期整理",
+                )
+            };
+            let mut reason = format!("ファイルの最終参照・更新から {age} 日以上経過しています。");
+            if count > 1 {
+                let top = candidates
+                    .iter()
+                    .take(3)
+                    .map(|item| format!("{} {}", item.owner, number(item.bytes)))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                reason.push_str(&format!("主な内訳は {top} です。"));
+            }
+            storage_advice.push(Advice {
+                id,
+                action: AdviceAction::Storage,
+                title,
+                reason,
+                next,
+                owner: None,
+                kind: Some(primary.kind.as_str().to_string()),
+                item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
+                bytes: Some(bytes),
+                pid: None,
+                signal: None,
+                confidence: None,
+                suggested_rule: Some(SuggestedRule {
+                    trigger: RuleTrigger::Schedule,
+                    target: String::new(),
+                    owner: None,
+                    action: RuleAction::Trash,
+                    label: label.to_string(),
+                    threshold: None,
+                    window_minutes: None,
+                    action_min_age_days: Some(age),
+                }),
+                command: None,
+                tradeoff: None,
+                source_url: None,
+                source_label: None,
+                strategic: false,
+            });
+        }
+        storage_advice.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
         let simulators = simulator_advice(items, &ignored, &eligible_ids, &excluded_ids);
         let simulator_ids: AHashSet<String> = simulators
             .iter()
@@ -689,8 +692,8 @@ impl Advice {
         inspect_advice.extend(orphan_advice(items, live, usage, &ignored, at));
         inspect_advice.extend(unused_app_advice(items, live, usage, &ignored, at));
         inspect_advice.sort_by(|a, b| {
-            inspect_priority(a)
-                .cmp(&inspect_priority(b))
+            storage_priority(a)
+                .cmp(&storage_priority(b))
                 .then_with(|| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)))
         });
         let mut free_advice: Vec<Advice> = Vec::new();
@@ -818,15 +821,36 @@ impl Advice {
         result.extend(memory_advice);
         result.extend(cpu_advice);
         crate::playbooks::enrich_or_add_playbooks(&mut result, items, live);
-        result
+        let (mut storage, other): (Vec<Advice>, Vec<Advice>) = result
+            .into_iter()
+            .partition(|advice| advice.plan() == PlanMetric::Storage);
+        storage.sort_by(storage_order);
+        storage.extend(other);
+        storage
     }
 }
 
-fn inspect_priority(advice: &Advice) -> u8 {
-    match advice.signal.as_deref() {
-        Some("churn") | Some("surge") | Some("growth") => 0,
-        Some(_) => 1,
-        None => 2,
+fn storage_priority(advice: &Advice) -> u8 {
+    if advice.id == "disk-free"
+        || matches!(
+            advice.signal.as_deref(),
+            Some("churn") | Some("surge") | Some("growth")
+        )
+    {
+        0
+    } else {
+        1
+    }
+}
+
+fn storage_order(a: &Advice, b: &Advice) -> std::cmp::Ordering {
+    match (a.strategic, b.strategic) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (true, true) => b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)),
+        (false, false) => storage_priority(a)
+            .cmp(&storage_priority(b))
+            .then_with(|| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0))),
     }
 }
 
@@ -996,6 +1020,24 @@ pub enum RuleAction {
     Throttle,
     Quit,
     Trash,
+    Delete,
+    Command,
+}
+
+impl RuleTrigger {
+    pub fn key(&self) -> &'static str {
+        match self {
+            RuleTrigger::Storage => "storage",
+            RuleTrigger::Free => "free",
+            RuleTrigger::MemoryFree => "memoryFree",
+            RuleTrigger::Pressure => "pressure",
+            RuleTrigger::Cpu => "cpu",
+            RuleTrigger::MemoryDelta => "memoryDelta",
+            RuleTrigger::FreeDelta => "freeDelta",
+            RuleTrigger::StorageDelta => "storageDelta",
+            RuleTrigger::Schedule => "schedule",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1033,6 +1075,8 @@ pub struct Rule {
     pub action_owner_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_min_age_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1141,6 +1185,7 @@ impl Rule {
             action_owner: None,
             action_owner_id: None,
             action_min_age_days: None,
+            action_command: None,
             last: None,
             storage_owner: None,
             owner_id: None,
@@ -1208,7 +1253,7 @@ impl Rule {
     }
 
     pub fn matches_action_item(&self, item: &StorageItem, now: i64) -> bool {
-        if self.action != RuleAction::Trash {
+        if !matches!(self.action, RuleAction::Trash | RuleAction::Delete) {
             return false;
         }
         if item.cleanup.is_none() || item.partial || LocalStore::protects(&item.path) {
@@ -1258,7 +1303,7 @@ impl Rule {
     pub fn needs_storage_scan(&self) -> bool {
         self.enabled
             && (matches!(self.trigger, RuleTrigger::Storage | RuleTrigger::StorageDelta)
-                || self.action == RuleAction::Trash)
+                || matches!(self.action, RuleAction::Trash | RuleAction::Delete))
     }
 
     pub fn bind(
@@ -1344,18 +1389,18 @@ impl Rule {
         rows: &[RuntimeRow],
     ) -> Result<(), Failure> {
         match self.action {
-            RuleAction::Notify => {
+            RuleAction::Notify | RuleAction::Command => {
                 self.action_owner_id = None;
                 Ok(())
             }
-            RuleAction::Trash => {
+            RuleAction::Trash | RuleAction::Delete => {
                 let name = self.action_owner.clone().unwrap_or_default();
                 if name.is_empty() {
                     self.action_owner_id = None;
                     return Ok(());
                 }
                 if let Some(previous) = previous {
-                    if previous.action == RuleAction::Trash
+                    if previous.action == self.action
                         && previous.action_owner.as_deref() == Some(name.as_str())
                     {
                         if let Some(prior_id) = &previous.action_owner_id {
@@ -1519,6 +1564,8 @@ impl Rule {
                 None => "対象アプリを終了".to_string(),
             },
             RuleAction::Trash => "対象の項目をゴミ箱へ移動".to_string(),
+            RuleAction::Delete => "対象の項目を完全に削除".to_string(),
+            RuleAction::Command => "コードを実行".to_string(),
         }
     }
 
@@ -1618,12 +1665,12 @@ impl Rule {
         }
         if let Some(action_owner_id) = &self.action_owner_id {
             let allowed = match self.action {
-                RuleAction::Trash => true,
+                RuleAction::Trash | RuleAction::Delete => true,
                 RuleAction::Throttle | RuleAction::Quit => self
                     .action_target
                     .as_deref()
                     .is_some_and(|target| !target.is_empty()),
-                RuleAction::Notify => false,
+                RuleAction::Notify | RuleAction::Command => false,
             };
             if !AppRequest::valid_id(action_owner_id) || !allowed {
                 return false;
@@ -1636,7 +1683,7 @@ impl Rule {
                     return false;
                 }
             }
-            RuleAction::Trash => {
+            RuleAction::Trash | RuleAction::Delete => {
                 if let Some(target) = &self.action_target {
                     if !target.is_empty() && Kind::from_raw(target).is_none() {
                         return false;
@@ -1648,8 +1695,48 @@ impl Rule {
                     }
                 }
             }
+            RuleAction::Command => {
+                let ok = self
+                    .action_command
+                    .as_deref()
+                    .is_some_and(|script| !script.trim().is_empty() && script.chars().count() <= 16384);
+                if !ok {
+                    return false;
+                }
+            }
         }
         true
+    }
+
+    /// Environment variables passed to a command automation script.
+    pub fn automation_env(&self, message: &str) -> Vec<(&'static str, String)> {
+        let target = self
+            .action_target
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                if self.target.is_empty() {
+                    None
+                } else {
+                    Some(self.target.as_str())
+                }
+            })
+            .or_else(|| self.storage_owner.as_deref())
+            .unwrap_or("");
+        let owner = self
+            .action_owner
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .or_else(|| self.storage_owner.as_deref())
+            .unwrap_or("");
+        vec![
+            ("STRATA_RULE_ID", self.id.clone()),
+            ("STRATA_RULE_TITLE", self.title()),
+            ("STRATA_TRIGGER", self.trigger.key().to_string()),
+            ("STRATA_MESSAGE", message.to_string()),
+            ("STRATA_TARGET", target.to_string()),
+            ("STRATA_OWNER", owner.to_string()),
+        ]
     }
 }
 

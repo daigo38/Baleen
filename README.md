@@ -121,3 +121,24 @@ Rust のテストでは、一時フォルダに作った別のホーム構成と
 Windows では WebView2 Runtime を導入したうえで、Windows 上で `cargo build --release` を実行してビルドします。macOS からは `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc` で Windows 向けのコンパイルを確認できます。`scripts/package.sh` と `--install`／`--update` は macOS 用です。
 
 この方法でインストールしたアプリの更新には、Strata を終了して `scripts/package.sh --update` を使います。既存のアプリを `.build/Strata-previous.zip` に退避します。旧版のプロジェクト内の `state/` は新しい保存先がない場合だけコピーし、元のデータは残します。別の Mac に過去の設定や履歴を持ち込む必要はありません。
+
+### ローカル開発での即時反映
+
+UI だけを触るときは `bun run dev:ui`（`scripts/watch-ui.ts`）で `UI/` を監視し、変更を `dist/` に書き出します。アプリと CLI をまとめて起動するときは `bun run dev` を使います。`scripts/dev.sh` は UI の監視をバックグラウンドで動かし、`cargo build -p strata-app -p strata-agent -p strata-cli` のインクリメンタルビルドのあと、`STRATA_UI_DIR=dist`・`STRATA_DEV=1` で `target/debug/Strata` を起動します。`--release` を付けるとリリースビルドを使います。
+
+ローカルに入れたアプリを素早く更新するときは `bun run update:local`（`scripts/package.sh --update --fast --restart`）を使います。`--fast` は `--profile dev-release` と実行中のアーキテクチャ向けだけをビルドし、`--restart` は起動中の Strata と `strata-agent` を終了させて更新後に開き直します。`strata-cli` のスキャン実行中は更新しません。
+
+### Web 配布とアプリ内アップデート
+
+GitHub Releases で配るリリースは `scripts/release.sh` で作成します。最初に更新署名用の Ed25519 鍵を作り、公開鍵だけをアプリの `Resources/Info.plist` や配布時の `STRATA_UPDATE_PUBKEY` に設定します。秘密鍵は GCP Secret Manager に保存し、リポジトリや環境ファイルにコミットしません。
+
+```sh
+bun scripts/update-sign.ts keygen
+# 表示された STRATA_UPDATE_PUBKEY を公開鍵として使う
+# STRATA_UPDATE_PRIVATE_KEY は GCP Secret Manager に保存する
+bun scripts/release.sh --repo owner/Strata --version 1.2.3 --notes "変更点"
+```
+
+`scripts/release.sh` は `scripts/package.sh` を通して `.build/Strata.app` を署名付きで作り、`.build/release/<version>/` に `Strata-<version>-macos.zip`、`Strata-<version>-macos.dmg`、`latest.json` を生成します。`latest.json` には SHA-256 と、`strata-update-v1` 形式のメッセージに対する Ed25519 署名を `STRATA_UPDATE_PRIVATE_KEY`（または `--key-file`）で入れます。フィード URL は `https://github.com/<owner>/<repo>/releases/latest/download/latest.json` です。
+
+Apple の公証を受けるには Developer ID Application の証明書と `xcrun notarytool` のキーチェーンプロファイルを用意し、`STRATA_NOTARY_PROFILE` または `--notary-profile` を指定します。手元だけで確認するときは `bun run release:dry-run`（`scripts/release.sh --ad-hoc`）を使うと、アドホック署名・公証なしで成果物と `latest.json` を作ります。秘密鍵がない場合の `latest.json` は署名が空になるため、そのまま配布には使いません。配布するときは `--publish` を付けるか、表示される `gh release create` コマンドを実行して `.zip`・`.dmg`・`latest.json` をアップロードします。

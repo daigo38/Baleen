@@ -676,6 +676,10 @@ pub struct ScanProgress {
     pub total: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -690,6 +694,8 @@ pub struct Settings {
     pub age: i64,
     pub notify: bool,
     pub menu: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -704,6 +710,7 @@ impl Default for Settings {
             age: 30,
             notify: false,
             menu: false,
+            auto_update: true,
         }
     }
 }

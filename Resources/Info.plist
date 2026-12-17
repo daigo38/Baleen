@@ -7,7 +7,7 @@
     <key>CFBundleName</key><string>Strata</string>
     <key>CFBundleDisplayName</key><string>Strata</string>
     <key>CFBundleExecutable</key><string>Strata</string>
-    <key>CFBundleIdentifier</key><string>local.strata.Strata</string>
+    <key>CFBundleIdentifier</key><string>jp.co.ai-zen.Strata</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>1.2.2</string>
@@ -28,9 +28,11 @@
     <string>選択したデスクトップの容量と最終アクセス日時を集計します。</string>
     <key>CFBundleURLTypes</key>
     <array><dict>
-        <key>CFBundleURLName</key><string>local.strata.review</string>
+        <key>CFBundleURLName</key><string>jp.co.ai-zen.Strata.review</string>
         <key>CFBundleTypeRole</key><string>Viewer</string>
         <key>CFBundleURLSchemes</key><array><string>strata-local</string></array>
     </dict></array>
+    <key>StrataUpdateFeedURL</key><string></string>
+    <key>StrataUpdatePublicKey</key><string></string>
 </dict>
 </plist>

@@ -25,10 +25,18 @@ import { groupChart, openGroup } from "./groupDetail";
 import { chartScope } from "./map";
 import { pageRange } from "./diagram";
 import { diskPoints } from "./history";
-import { initialRule, ruleFromSuggested } from "./forms";
+import {
+  conditionOptions,
+  generateActionScript,
+  initialRule,
+  readRule,
+  ruleFromSuggested,
+  ruleSheet,
+  withRuleActionMode,
+} from "./forms";
 import { describeRule } from "./pages";
 import { attrs, badge, esc, ownerIcon } from "./visual";
-import type { DataItem, Point, ProcessRow, Rule, ViewState } from "./schema";
+import type { DataItem, Point, ProcessRow, Rule, Snapshot, ViewState } from "./schema";
 
 const base: ViewState = {
   page: "map",
@@ -257,9 +265,33 @@ test("trash actions default to seven-day minimum age and keep explicit actions",
   const trash = initialRule("schedule", "", [], undefined, "trash");
   expect(trash.action).toBe("trash");
   expect(trash.actionMinAgeDays).toBe(7);
+  const remove = initialRule("schedule", "", [], undefined, "delete");
+  expect(remove.action).toBe("delete");
+  expect(remove.actionMinAgeDays).toBe(7);
   const quit = initialRule("memoryFree", "", [], undefined, "quit");
   expect(quit.action).toBe("quit");
   expect(quit.actionMinAgeDays).toBeUndefined();
+});
+
+test("suggested delete rules keep target, owner and minimum age", () => {
+  const suggested = ruleFromSuggested(
+    {
+      trigger: "schedule",
+      target: "pnpm",
+      owner: "App",
+      action: "delete",
+      label: "古い依存を完全に削除",
+      actionMinAgeDays: 45,
+    },
+    [],
+  );
+  expect(suggested).toMatchObject({
+    trigger: "schedule",
+    action: "delete",
+    actionTarget: "pnpm",
+    actionOwner: "App",
+    actionMinAgeDays: 45,
+  });
 });
 test("suggested rules become prefilled rules for each trigger and action", () => {
   const schedule = ruleFromSuggested(
@@ -434,6 +466,15 @@ test("rule descriptions show both trigger and action", () => {
     actionTarget: "キャッシュ",
   };
   expect(describeRule(base)).toBe("毎日 03:00 → キャッシュをゴミ箱へ移動");
+  expect(describeRule({ ...base, action: "delete" })).toBe("毎日 03:00 → キャッシュを完全に削除");
+  expect(
+    describeRule({
+      ...base,
+      action: "delete",
+      actionOwner: "App",
+      actionTarget: "pnpm",
+    }),
+  ).toBe("毎日 03:00 → App の pnpmを完全に削除");
   expect(
     describeRule({
       ...base,
@@ -955,6 +996,302 @@ test("a group on the right or on a ribbon can only show its own rows, including 
     expect(
       filterItems(items, { ...matrix.view, filters: refineFilters(matrix.view.filters, clicked.filters) }),
     ).toEqual(clicked.rows);
+  }
+});
+
+test("the hierarchical trigger builder maps categories, scopes and conditions", () => {
+  expect(conditionOptions("storage", "", "").map(([key]) => key)).toEqual([
+    "free",
+    "freeDelta",
+    "storage",
+    "storageDelta",
+  ]);
+  expect(conditionOptions("storage", "App", "").map(([key]) => key)).toEqual([
+    "storage",
+    "storageDelta",
+  ]);
+  expect(conditionOptions("storage", "", "キャッシュ").map(([key]) => key)).toEqual([
+    "storage",
+    "storageDelta",
+  ]);
+  expect(conditionOptions("memory", "", "").map(([key]) => key)).toEqual([
+    "pressure",
+    "memoryFree",
+    "memoryDelta",
+  ]);
+  expect(conditionOptions("memory", "", "Browser").map(([key]) => key)).toEqual(["memoryDelta"]);
+  expect(conditionOptions("cpu").map(([key]) => key)).toEqual(["cpu"]);
+  expect(conditionOptions("schedule")).toEqual([]);
+
+  const snapshot: Snapshot = {
+    home: "",
+    storePath: "",
+    guardAvailable: false,
+    chip: "",
+    computer: "Mac",
+    appVersion: "",
+    update: { status: "idle" },
+    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 60, notify: true, menu: false, autoUpdate: true },
+    rules: [],
+    usage: { last: {}, counts: {} },
+    plans: { storage: [], memory: [], cpu: [] },
+    events: [],
+    limits: [],
+    samples: [],
+    guardPoints: [],
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    icons: {},
+  };
+  const baseRule: Rule = {
+    id: "rule",
+    trigger: "free",
+    target: "",
+    threshold: 30,
+    seconds: 60,
+    enabled: true,
+    action: "notify",
+  };
+  const allStorage = ruleSheet(snapshot, baseRule).body;
+  expect(allStorage).toContain('id="rule-category"');
+  expect(allStorage).toContain("定期実行");
+  expect(allStorage).toContain("ストレージ");
+  expect(allStorage).toContain("メモリ");
+  expect(allStorage).toContain("CPU");
+  expect(allStorage).toContain('id="rule-storage-owner"');
+  expect(allStorage).not.toContain("（きっかけ）");
+  expect(allStorage).not.toContain("（実行すること）");
+  expect(allStorage).toContain(">残量</option>");
+  expect(allStorage).toContain(">残量の変化</option>");
+  expect(allStorage).toContain(">容量</option>");
+  expect(allStorage).toContain(">容量の変化</option>");
+  expect(allStorage).toContain("対応コードを見る");
+
+  const specificStorage = ruleSheet(snapshot, { ...baseRule, trigger: "storage", target: "キャッシュ" }).body;
+  expect(specificStorage).not.toContain(">残量</option>");
+  expect(specificStorage).toContain(">容量</option>");
+  expect(specificStorage).toContain(">変化</option>");
+
+  const allMemory = ruleSheet(snapshot, { ...baseRule, trigger: "pressure" }).body;
+  expect(allMemory).toContain('list="rule-target-list"');
+  expect(allMemory).toContain(">圧迫状態</option>");
+  expect(allMemory).toContain(">残量</option>");
+  expect(allMemory).toContain(">変化</option>");
+
+  const appMemory = ruleSheet(snapshot, { ...baseRule, trigger: "memoryDelta", target: "Browser" }).body;
+  expect(appMemory).not.toContain(">圧迫状態</option>");
+  expect(appMemory).toContain(">変化</option>");
+
+  const cpu = ruleSheet(snapshot, { ...baseRule, trigger: "cpu", threshold: 80 }).body;
+  expect(cpu).toContain(">使用率</option>");
+
+  const schedule = ruleSheet(snapshot, {
+    ...baseRule,
+    trigger: "schedule",
+    scheduleKind: "daily",
+  }).body;
+  expect(schedule).toContain("毎日");
+  expect(schedule).toContain('id="rule-schedule-hour"');
+  expect(schedule).toContain('id="rule-schedule-minute"');
+});
+
+test("action scripts match the GUI actions and pre-populate code mode", () => {
+  const baseRule: Rule = {
+    id: "rule",
+    trigger: "schedule",
+    target: "",
+    threshold: 1,
+    seconds: 60,
+    enabled: true,
+    action: "notify",
+    scheduleKind: "daily",
+    scheduleHour: 3,
+    scheduleMinute: 0,
+  };
+  expect(generateActionScript(baseRule)).toBe(
+    '#!/bin/zsh\nosascript -e "display notification \\"$STRATA_MESSAGE\\" with title \\"Strata\\" subtitle \\"$STRATA_RULE_TITLE\\""',
+  );
+  expect(
+    generateActionScript({ ...baseRule, trigger: "cpu", target: "Worker", action: "quit" }),
+  ).toBe('#!/bin/zsh\nosascript -e \'tell application "Worker" to quit\'');
+  expect(
+    generateActionScript({ ...baseRule, action: "throttle", actionTarget: "Worker" }),
+  ).toBe('#!/bin/zsh\npids=$(pgrep -i "Worker") && [ -n "$pids" ] && renice +10 -p $pids');
+  expect(
+    generateActionScript({
+      ...baseRule,
+      action: "trash",
+      actionOwner: "App",
+      actionTarget: "キャッシュ",
+      actionMinAgeDays: 30,
+    }),
+  ).toBe(
+    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新）\n# 例: 必要に応じて掃除コマンドやスクリプトへ書き換えてください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"',
+  );
+  expect(
+    generateActionScript({
+      ...baseRule,
+      action: "delete",
+      actionOwner: "App",
+      actionTarget: "キャッシュ",
+      actionMinAgeDays: 30,
+    }),
+  ).toBe(
+    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新・完全削除）\n# 注意: 復元できないため削除先パスを確認してから実行してください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"',
+  );
+
+  const gui: Rule = { ...baseRule, action: "throttle", actionTarget: "Worker" };
+  const command = withRuleActionMode(gui, "command");
+  expect(command.action).toBe("command");
+  expect(command.actionCommand).toBe(generateActionScript(gui));
+
+  const snapshot: Snapshot = {
+    home: "",
+    storePath: "",
+    guardAvailable: false,
+    chip: "",
+    computer: "Mac",
+    appVersion: "",
+    update: { status: "idle" },
+    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 60, notify: true, menu: false, autoUpdate: true },
+    rules: [command],
+    usage: { last: {}, counts: {} },
+    plans: { storage: [], memory: [], cpu: [] },
+    events: [],
+    limits: [],
+    samples: [],
+    guardPoints: [],
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    icons: {},
+  };
+  const html = ruleSheet(snapshot, command).body;
+  expect(html).toContain('id="rule-action-command"');
+  expect(html).toContain('data-action="rule-action-mode" data-value="command"');
+  expect(html).toContain(">コード</button>");
+  expect(html).toContain("$STRATA_RULE_TITLE");
+
+  const values: Record<string, string> = {
+    "rule-category": "schedule",
+    "rule-schedule-kind": "daily",
+    "rule-schedule-hour": "4",
+    "rule-schedule-minute": "30",
+    "rule-interval": "60",
+    "rule-action-mode": "command",
+    "rule-action-command": command.actionCommand!,
+  };
+  const previous = (globalThis as { document?: unknown }).document;
+  const fake = globalThis as { document?: unknown };
+  fake.document = {
+    getElementById: (id: string) => (id in values ? { value: values[id] } : null),
+  };
+  try {
+    const read = readRule(gui);
+    expect(read).toBeDefined();
+    expect(read!.action).toBe("command");
+    expect(read!.actionCommand).toBe(command.actionCommand);
+    expect(read!.trigger).toBe("schedule");
+    expect(read!.scheduleHour).toBe(4);
+    expect(read!.scheduleMinute).toBe(30);
+
+    const switching: Record<string, string> = {
+      "rule-category": "storage",
+      "rule-storage-owner": "",
+      "rule-target": "キャッシュ",
+      "rule-condition": "free",
+      "rule-threshold": "12",
+      "rule-action-mode": "command",
+      "rule-action": "throttle",
+      "rule-action-target": "Worker",
+    };
+    fake.document = {
+      getElementById: (id: string) => (id in switching ? { value: switching[id] } : null),
+    };
+    const switched = readRule({ ...baseRule, trigger: "free", action: "notify" });
+    expect(switched).toBeDefined();
+    expect(switched!.trigger).toBe("storage");
+    expect(switched!.target).toBe("キャッシュ");
+    expect(switched!.threshold).toBe(12);
+    expect(switched!.action).toBe("command");
+    expect(switched!.actionCommand).toContain("renice +10 -p");
+    expect(switched!.actionCommand).toContain('"Worker"');
+  } finally {
+    if (previous === undefined) delete fake.document;
+    else fake.document = previous;
+  }
+});
+
+test("delete action renders its fields and warning, and reads them back", () => {
+  const snapshot: Snapshot = {
+    home: "",
+    storePath: "",
+    guardAvailable: false,
+    chip: "",
+    computer: "Mac",
+    appVersion: "",
+    update: { status: "idle" },
+    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 60, notify: true, menu: false, autoUpdate: true },
+    rules: [],
+    usage: { last: {}, counts: {} },
+    plans: { storage: [], memory: [], cpu: [] },
+    events: [],
+    limits: [],
+    samples: [],
+    guardPoints: [],
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    icons: {},
+  };
+  const baseRule: Rule = {
+    id: "rule",
+    trigger: "schedule",
+    target: "",
+    threshold: 1,
+    seconds: 60,
+    enabled: true,
+    action: "delete",
+    scheduleKind: "daily",
+    scheduleHour: 3,
+    scheduleMinute: 0,
+    actionOwner: "App",
+    actionTarget: "pnpm",
+    actionMinAgeDays: 14,
+  };
+  const html = ruleSheet(snapshot, baseRule).body;
+  expect(html).toContain('value="delete"');
+  expect(html).toContain("整理対象を完全に削除する");
+  expect(html).toContain('id="rule-action-owner"');
+  expect(html).toContain('id="rule-action-target"');
+  expect(html).toContain('id="rule-action-age"');
+  expect(html).toContain(
+    "ゴミ箱を経由せず直接削除します。実行履歴から復元できません。",
+  );
+
+  const values: Record<string, string> = {
+    "rule-category": "schedule",
+    "rule-schedule-kind": "daily",
+    "rule-schedule-hour": "3",
+    "rule-schedule-minute": "0",
+    "rule-interval": "60",
+    "rule-action-mode": "gui",
+    "rule-action": "delete",
+    "rule-action-owner": "App",
+    "rule-action-target": "pnpm",
+    "rule-action-age": "14",
+  };
+  const previous = (globalThis as { document?: unknown }).document;
+  const fake = globalThis as { document?: unknown };
+  fake.document = {
+    getElementById: (id: string) => (id in values ? { value: values[id] } : null),
+  };
+  try {
+    const read = readRule({ ...baseRule, action: "notify" });
+    expect(read).toBeDefined();
+    expect(read!.action).toBe("delete");
+    expect(read!.actionOwner).toBe("App");
+    expect(read!.actionTarget).toBe("pnpm");
+    expect(read!.actionMinAgeDays).toBe(14);
+    expect(read!.actionOwnerID).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete fake.document;
+    else fake.document = previous;
   }
 });
 

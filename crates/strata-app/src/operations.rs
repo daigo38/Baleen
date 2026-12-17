@@ -3,8 +3,9 @@ use ahash::AHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use strata_core::{
-    compact, epoch, new_uuid, number, Activity, CleanupService, Failure, Inspector, LocalStore,
-    PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension, StorageItem,
+    compact, epoch, new_uuid, number, Activity, CleanupService, DeleteAction, Failure, Inspector,
+    LocalStore, PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension,
+    StorageItem,
 };
 
 impl App {
@@ -260,6 +261,142 @@ impl App {
                 error: None,
             });
         });
+    }
+
+    pub(crate) fn auto_delete(&mut self, rule_title: String, items: Vec<StorageItem>) {
+        if items.is_empty() || self.acting || self.scanner.is_some() || self.testing {
+            return;
+        }
+        self.acting = true;
+        let total = items.len();
+        let store = LocalStore::new(self.store.root.clone());
+        let version = self.scan_version;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let lease = match store.acquire_scan() {
+                Ok(lease) => lease,
+                Err(error) => {
+                    let _ = proxy.send_event(UserEvent::AutoDeleteDone {
+                        rule_title,
+                        deleted_ids: Vec::new(),
+                        deleted_bytes: 0,
+                        failed: total,
+                        history_error: false,
+                        error: Some(error.message),
+                    });
+                    return;
+                }
+            };
+            if store.scan_version() != version {
+                let _ = proxy.send_event(UserEvent::AutoDeleteDone {
+                    rule_title,
+                    deleted_ids: Vec::new(),
+                    deleted_bytes: 0,
+                    failed: total,
+                    history_error: false,
+                    error: Some(
+                        "別のスキャンが完了したため自動削除を見送りました。".to_string(),
+                    ),
+                });
+                return;
+            }
+            let outcome = DeleteAction::new().delete_items(&items, |event| {
+                let (reply, receiver) = std::sync::mpsc::channel();
+                if proxy
+                    .send_event(UserEvent::AppendHistory {
+                        event: event.clone(),
+                        reply,
+                    })
+                    .is_err()
+                {
+                    return Err(Failure::new("履歴を保存できません。"));
+                }
+                match receiver.recv() {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(Failure::new("履歴を保存できません。")),
+                }
+            });
+            drop(lease);
+            let _ = proxy.send_event(UserEvent::AutoDeleteDone {
+                rule_title,
+                deleted_ids: outcome.deleted_ids,
+                deleted_bytes: outcome.deleted_bytes,
+                failed: outcome.failed,
+                history_error: outcome.history_error,
+                error: None,
+            });
+        });
+    }
+
+    pub(crate) fn handle_auto_delete_done(
+        &mut self,
+        rule_title: String,
+        deleted_ids: Vec<String>,
+        deleted_bytes: u64,
+        failed: usize,
+        history_error: bool,
+        error: Option<String>,
+    ) {
+        self.acting = false;
+        if !deleted_ids.is_empty() {
+            if let Some(scan) = &mut self.scan {
+                scan.comparison = None;
+                scan.items.retain(|item| !deleted_ids.contains(&item.id));
+            }
+            if let Some(scan) = self.scan.clone() {
+                self.save(&scan, "scan");
+                self.scan_version = self.store.scan_version();
+                self.emit("scan", scan);
+            }
+        }
+        self.refresh(false, false, false);
+        if let Some(message) = error {
+            let text = format!("自動削除を実行できませんでした。{message}");
+            self.record(Activity::new(
+                "delete",
+                &rule_title,
+                &text,
+                None,
+                None,
+                true,
+                epoch(),
+            ));
+            if self.visible() {
+                self.emit("message", format!("{rule_title} · {text}"));
+            }
+            self.notify(&rule_title, &text);
+            return;
+        }
+        let deleted = deleted_ids.len();
+        let text = if history_error {
+            format!(
+                "{deleted} 件を完全に削除しましたが、履歴に書き込めないため残りの処理を中止しました。"
+            )
+        } else if failed == 0 {
+            format!(
+                "{} 件を完全に削除しました（{}）。",
+                deleted,
+                number(deleted_bytes)
+            )
+        } else {
+            format!(
+                "{} 件を完全に削除し、{} 件を見送りました。",
+                deleted, failed
+            )
+        };
+        self.record(if history_error {
+            Activity::new("delete", &rule_title, &text, None, None, true, epoch())
+        } else {
+            Activity::simple("delete", &rule_title, &text)
+        });
+        if self.visible() {
+            self.emit("message", format!("{rule_title} · {text}"));
+        }
+        self.notify(&rule_title, &text);
+        if !deleted_ids.is_empty() {
+            self.start_scan();
+        }
     }
 
     pub(crate) fn handle_auto_trash_done(

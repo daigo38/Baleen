@@ -17,8 +17,9 @@ pub mod scanner;
 pub mod storage;
 
 pub use actions::{
-    new_uuid, Activity, CleanupService, FinderTrash, Limit, ProcessPolicy, Recycler, Review,
-    ReviewLine, TrashRecord,
+    new_uuid, run_automation_script, Activity, CleanupService, DeleteAction, DeleteOutcome,
+    FinderTrash, Limit, ProcessPolicy, Recycler, Review, ReviewLine, TrashAction, TrashOutcome,
+    TrashRecord,
 };
 pub use analysis::{
     evidence_for, initial_last_for_schedule, Advice, AdviceAction, EvidenceRange, PlanMetric,

@@ -1,5 +1,5 @@
 use crate::app::App;
-use muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
+use muda::accelerator::{Accelerator, Code, Modifiers, CMD_OR_CTRL};
 use muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use strata_core::number;
 use strata_core::LiveSample;
@@ -13,6 +13,7 @@ impl App {
         let menu = Menu::new();
         let primary = Submenu::new("Strata", true);
         let about = PredefinedMenuItem::about(Some("Strata について"), None);
+        let check_update = MenuItem::with_id("check-update", "アップデートを確認…", true, None);
         let settings = MenuItem::with_id(
             "settings",
             "設定…",
@@ -27,6 +28,7 @@ impl App {
             Some(Accelerator::new(CMD_OR_CTRL, Code::KeyQ)),
         );
         let _ = primary.append(&about);
+        let _ = primary.append(&check_update);
         let _ = primary.append(&settings);
         let _ = primary.append(&PredefinedMenuItem::separator());
         let _ = primary.append(&hide);
@@ -83,6 +85,19 @@ impl App {
         let _ = window.append(&show);
         let _ = window.append(&minimize);
         let _ = window.append(&zoom);
+        if self.dev_mode {
+            let reload = MenuItem::with_id(
+                "reload-ui",
+                "画面を再読み込み",
+                true,
+                Some(Accelerator::new(
+                    CMD_OR_CTRL | Modifiers::SHIFT,
+                    Code::KeyR,
+                )),
+            );
+            let _ = window.append(&PredefinedMenuItem::separator());
+            let _ = window.append(&reload);
+        }
         let _ = menu.append(&window);
 
         #[cfg(target_os = "macos")]
@@ -101,6 +116,10 @@ impl App {
 
     pub(crate) fn configure_status(&mut self) {
         if self.testing {
+            return;
+        }
+        if self.agent_running() {
+            self.tray = None;
             return;
         }
         if !self.settings.menu {
@@ -165,11 +184,24 @@ impl App {
             "rescan" => self.start_scan(),
             "settings" => {
                 self.show();
-                self.emit("navigate", "settings");
+                self.navigate("settings");
+            }
+            "check-update" => {
+                self.show();
+                self.navigate("settings");
+                self.start_update_check();
+            }
+            "reload-ui" => {
+                if self.dev_mode {
+                    if let Some(webview) = &self.webview {
+                        self.ready = false;
+                        let _ = webview.evaluate_script("window.location.reload()");
+                    }
+                }
             }
             "search" => {
                 self.show();
-                self.emit("navigate", "search");
+                self.navigate("search");
             }
             "close" => self.close_window(),
             "quit" => self.request_quit(),

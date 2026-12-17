@@ -180,6 +180,53 @@ fn purge_verifies_trash_location_and_unchanged_contents() {
 }
 
 #[test]
+fn delete_action_permanently_removes_eligible_item_and_refuses_unsafe_paths() {
+    let case = TempCase::new();
+    let item = case.setup_node("App");
+    let mut events: Vec<Activity> = Vec::new();
+    let outcome = DeleteAction::new().delete_items(
+        std::slice::from_ref(&item),
+        |event| {
+            events.push(event.clone());
+            Ok(())
+        },
+    );
+    assert_eq!(outcome.deleted_ids, vec![item.id.clone()]);
+    assert_eq!(outcome.deleted_bytes, item.bytes);
+    assert_eq!(outcome.failed, 0);
+    assert!(!outcome.history_error);
+    assert!(!path_exists(&item.path));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].action, "delete");
+    assert!(!events[0].restored);
+    assert!(events[0].purged);
+    assert_eq!(events[0].bytes, Some(item.bytes));
+
+    let case2 = TempCase::new();
+    let keep = case2.setup_node("App");
+    let mut no_cleanup = keep.clone();
+    no_cleanup.cleanup = None;
+    let mut refused: Vec<Activity> = Vec::new();
+    let outcome = DeleteAction::new().delete_items(&[no_cleanup], |event| {
+        refused.push(event.clone());
+        Ok(())
+    });
+    assert!(outcome.deleted_ids.is_empty());
+    assert_eq!(outcome.failed, 1);
+    assert!(path_exists(&keep.path));
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].failed);
+    assert_eq!(refused[0].action, "delete");
+
+    let mut protected = keep.clone();
+    protected.path = format!("{}/state/item", LocalStore::user_root());
+    let outcome = DeleteAction::new().delete_items(&[protected], |_| Ok(()));
+    assert!(outcome.deleted_ids.is_empty());
+    assert_eq!(outcome.failed, 1);
+    assert!(path_exists(&keep.path));
+}
+
+#[test]
 fn navigation_routes_allow_only_known_views_and_exact_ids() {
     let id = "7e".repeat(10);
     let mut paths: Vec<AppRequest> = vec![
@@ -238,4 +285,42 @@ fn receipt_failure_immediately_restores_without_overwriting() {
     assert!(FileIdentity::from_path(&destination).is_none());
     assert_eq!(FileIdentity::from_path(&item.path), item.identity);
     assert!(path_exists(&format!("{}/.pnpm/a/file.txt", item.path)));
+}
+
+#[test]
+fn automation_script_runs_shell_envs_shebang_and_reports_failures() {
+    assert!(run_automation_script("   ", &[], 5).is_err());
+    let envs = [("STRATA_RULE_TITLE", "テスト"), ("STRATA_MESSAGE", "hello")];
+    let output = run_automation_script(
+        "printf '%s|%s' \"$STRATA_RULE_TITLE\" \"$STRATA_MESSAGE\"",
+        &envs,
+        5,
+    )
+    .unwrap();
+    assert_eq!(output, "テスト|hello");
+
+    let python = run_automation_script(
+        "#!/usr/bin/env python3\nimport os\nprint(os.environ.get('STRATA_RULE_TITLE', '') + ':' + os.environ.get('STRATA_MESSAGE', ''))",
+        &envs,
+        15,
+    )
+    .unwrap();
+    assert_eq!(python, "テスト:hello");
+
+    let shell = run_automation_script(
+        "#!/bin/sh\necho \"$STRATA_RULE_TITLE\"",
+        &envs,
+        5,
+    )
+    .unwrap();
+    assert_eq!(shell, "テスト");
+
+    let error = run_automation_script("echo broken >&2; exit 7", &[], 5).unwrap_err();
+    assert!(error.message.contains("7"));
+    assert!(error.message.contains("broken"));
+
+    let started = Instant::now();
+    let timeout = run_automation_script("sleep 5; echo never", &[], 1).unwrap_err();
+    assert!(timeout.message.contains("タイムアウト"));
+    assert!(started.elapsed() < Duration::from_secs(4));
 }

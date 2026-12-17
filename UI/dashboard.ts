@@ -30,7 +30,7 @@ import {
 const pages: Record<Page, [string, Icon]> = {
   map: ["リソースマップ", "LayoutGrid"],
   plan: ["最適化プラン", "Sparkles"],
-  rules: ["予防ルール", "ShieldCheck"],
+  rules: ["オートメーション", "ShieldCheck"],
   history: ["実行履歴", "History"],
   settings: ["設定", "Settings"],
 };
@@ -80,9 +80,9 @@ export function heading(s: Snapshot, v: ViewState, progress?: Progress) {
     <div class="actions">${button("export", "AI に渡す", "Braces", undefined, "", 16)}
     ${
       v.page === "plan" && v.planMetric !== "storage" && !progress
-        ? button("page", "予防ルール", "ShieldCheck", "rules")
+        ? button("page", "オートメーション", "ShieldCheck", "rules")
         : v.page === "rules"
-          ? button("new-rule", "ルールを追加", "Plus", "", "primary")
+          ? button("new-rule", "オートメーションを追加", "Plus", "", "primary")
           : v.page === "map" && v.metric !== "storage"
             ? button(
                 "freeze",
@@ -177,7 +177,7 @@ export function suggestion(s: Snapshot, visible: DataItem[], v: ViewState) {
   const owner = v.filters.find((f) => !f.members && f.key === "owner")?.value;
   const label = [owner, kind].filter(Boolean).join(" の ");
   if (!amount && label && !v.filters.some((f) => f.members))
-    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(label)} の容量を監視</b><p>設定した容量を超えたときにお知らせします。</p></span><span class="link">ルールを作成 ${icon("ArrowRight", 15)}</span></button>`;
+    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(label)} の容量を監視</b><p>設定した容量を超えたときにお知らせします。</p></span><span class="link">オートメーションを作成 ${icon("ArrowRight", 15)}</span></button>`;
   if (!amount) return "";
   return `<button class="suggestion" ${attrs("candidates")}><span class="suggest-icon">${icon("Sparkles", 19)}</span><span><b>${s.settings.age}日以上参照・更新がない整理候補</b>
     <p>${matches.length} 件の再生成できるデータ <i>·</i> ${size(amount)}</p></span><span class="link">候補を確認 ${icon("ArrowRight", 15)}</span></button>`;

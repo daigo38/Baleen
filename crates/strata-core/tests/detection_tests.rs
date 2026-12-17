@@ -1700,7 +1700,7 @@ fn package_store_bundles_frequently_used_global_caches_with_commands_and_monitor
         0,
         0,
     );
-    let advice = make(&[yarn_small, npm.clone(), uv_data, bun.clone(), uv.clone()]);
+    let advice = make(&[yarn_small.clone(), npm.clone(), uv_data, bun.clone(), uv.clone()]);
     let packaged = advice
         .iter()
         .find(|a| a.signal.as_deref() == Some("package-store"))
@@ -1709,23 +1709,24 @@ fn package_store_bundles_frequently_used_global_caches_with_commands_and_monitor
     assert_eq!(packaged.action, AdviceAction::Inspect);
     assert_eq!(
         packaged.item_ids,
-        vec![uv.id.clone(), npm.id.clone(), bun.id.clone()]
+        vec![uv.id.clone(), npm.id.clone(), bun.id.clone(), yarn_small.id.clone()]
     );
-    assert_eq!(packaged.bytes, Some(4760 * MIB));
+    assert_eq!(packaged.bytes, Some(4960 * MIB));
     assert_eq!(packaged.kind.as_deref(), Some(Kind::PYTHON.as_str()));
     assert_eq!(
         packaged.title,
-        format!("パッケージキャッシュ {} を空ける（3 件）", number(4760 * MIB))
+        format!("パッケージキャッシュ {} を空ける（4 件）", number(4960 * MIB))
     );
     assert_eq!(
         packaged.command.as_deref(),
-        Some("uv cache prune && npm cache clean --force && bun pm cache rm")
+        Some("uv cache prune && npm cache clean --force && bun pm cache rm && yarn cache clean")
     );
     assert!(packaged.reason.contains("uv 2.5 GiB"));
     assert!(packaged.reason.contains("npm ストア 1.9 GiB"));
     assert!(packaged.next.contains("uv cache prune"));
     assert!(packaged.next.contains("npm cache clean --force"));
     assert!(packaged.next.contains("bun pm cache rm"));
+    assert!(packaged.next.contains("yarn cache clean"));
     assert!(packaged.next.contains("再ダウンロード"));
     let rule = packaged.suggested_rule.as_ref().expect("package store rule");
     assert_eq!(rule.trigger, RuleTrigger::StorageDelta);

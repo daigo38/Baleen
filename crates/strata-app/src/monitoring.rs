@@ -2,13 +2,14 @@ use crate::app::{App, UserEvent};
 use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
 use strata_core::{
-    auto_scan_trigger, epoch, leaf, Activity, CapacityHistory, Failure, FileIdentity, Limit,
-    LiveSample, LocalStore, ProcessPolicy, Rule, RuleAction, RuleTrigger, RuntimeIndex,
-    SamplePoint, ScanProgress, ScanResult, StorageItem, StorageScanner,
+    auto_scan_trigger, epoch, leaf, run_automation_script, Activity, CapacityHistory, Failure,
+    FileIdentity, Limit, LiveSample, LocalStore, ProcessPolicy, Rule, RuleAction, RuleTrigger,
+    RuntimeIndex, SamplePoint, ScanProgress, ScanResult, StorageItem, StorageScanner,
 };
 
 impl App {
     pub(crate) fn tick(&mut self) {
+        self.check_dev_assets();
         let instant = Instant::now();
         if self.testing {
             if instant.duration_since(self.self_test_started) >= Duration::from_secs(60) {
@@ -35,6 +36,18 @@ impl App {
             self.last_day = t / 86400;
         }
         let visible = self.visible();
+        if self.pending_ui_release
+            && !visible
+            && !self.acting
+            && !self.reviewing
+            && self.scanner.is_none()
+        {
+            if !self.testing && self.agent_running() {
+                self.request_quit();
+                return;
+            }
+            self.release_ui_memory();
+        }
         let monitoring = self.settings.menu
             || self.rules.iter().any(|rule| rule.enabled)
             || !self.limits.is_empty();
@@ -62,7 +75,25 @@ impl App {
         if self.testing || self.failed_to_load {
             return;
         }
-        if t - self.last_cache_check >= 5
+        if !self.dev_mode
+            && self.ready
+            && self.loaded
+            && self.settings.auto_update
+            && !self.update_startup_checked
+        {
+            self.update_startup_checked = true;
+            if !self.update_busy && crate::updater::feed_url().is_some() {
+                self.start_update_check();
+            }
+        }
+        if usage_save_due(self.usage_dirty, t, self.last_usage_save) {
+            let usage = self.usage.clone();
+            self.save(&usage, "usage");
+            self.usage_dirty = false;
+            self.last_usage_save = t;
+        }
+        if (visible || self.needs_scan_in_background())
+            && t - self.last_cache_check >= 5
             && self.scanner.is_none()
             && !self.acting
             && !self.checking_cache
@@ -75,20 +106,25 @@ impl App {
                 }
             }
         }
-        if self.settings.guard_history && t - self.last_guard >= 300 {
-            self.last_guard = t;
-            let proxy = self.proxy.clone();
-            let now = epoch();
-            std::thread::spawn(move || {
-                let historic = SamplePoint::guard_history(None, now);
-                let _ = proxy.send_event(UserEvent::GuardHistory(historic));
-            });
+        let guard_stale = t - self.last_guard >= 300 || t < self.last_guard;
+        if self.settings.guard_history
+            && ((visible && guard_stale)
+                || (appeared
+                    && self.guard_points.is_empty()
+                    && (t - self.last_guard >= 5 || t < self.last_guard)))
+        {
+            self.request_guard_history();
         }
         if !self.acting && self.scanner.is_none() {
             let has_storage_rule = self.rules.iter().any(Rule::needs_storage_scan);
+            let scan_at = self
+                .scan
+                .as_ref()
+                .map(|scan| scan.at)
+                .or(self.last_scan_at);
             let trigger = auto_scan_trigger(
                 t,
-                self.scan.as_ref().map(|scan| scan.at),
+                scan_at,
                 self.last_scan_request,
                 has_storage_rule,
                 self.settings.interval,
@@ -98,6 +134,28 @@ impl App {
             }
         }
         self.check_foreground();
+    }
+
+    fn check_dev_assets(&mut self) {
+        if !self.dev_mode || self.webview.is_none() {
+            return;
+        }
+        let Some(current) = self
+            .assets
+            .as_ref()
+            .and_then(|assets| assets.fingerprint())
+        else {
+            return;
+        };
+        let changed =
+            self.assets_fingerprint.is_some() && self.assets_fingerprint != Some(current);
+        self.assets_fingerprint = Some(current);
+        if changed {
+            if let Some(webview) = &self.webview {
+                self.ready = false;
+                let _ = webview.evaluate_script("window.location.reload()");
+            }
+        }
     }
 
     fn maybe_self_test_check(&mut self, now: Instant) {
@@ -210,8 +268,7 @@ impl App {
             .map(|row| row.owner.clone())
             .unwrap_or(base);
         self.usage.activate(&name, epoch());
-        let usage = self.usage.clone();
-        self.save(&usage, "usage");
+        self.usage_dirty = true;
         if self
             .limits
             .iter()
@@ -247,7 +304,9 @@ impl App {
         let at = data.at;
         self.live = Some(data.clone());
         if first {
-            self.load_icons();
+            if self.visible() {
+                self.load_icons();
+            }
             self.self_test_live_at = Some(Instant::now());
         }
         if self.visible() {
@@ -329,6 +388,7 @@ impl App {
         {
             return;
         }
+        self.last_scan_at = saved.as_ref().map(|scan| scan.at);
         let Some(saved) = saved else {
             return;
         };
@@ -337,8 +397,8 @@ impl App {
         self.runtime_index = RuntimeIndex::new(self.scan.as_ref());
         self.capacity = capacity;
         self.reviewed.clear();
-        self.load_icons();
         if self.visible() {
+            self.load_icons();
             if let Some(scan) = self.scan.clone() {
                 self.emit("scan", scan);
             }
@@ -348,6 +408,8 @@ impl App {
         }
         if self.visible() {
             self.refresh(false, false, true);
+        } else {
+            self.release_ui_memory();
         }
     }
 
@@ -416,13 +478,14 @@ impl App {
         capacity: CapacityHistory,
         version: Option<FileIdentity>,
     ) {
+        self.last_scan_at = Some(result.at);
         self.scan = Some(result);
         self.runtime_index = RuntimeIndex::new(self.scan.as_ref());
         self.scan_version = version;
         self.capacity = capacity;
         self.finish_scan();
-        self.load_icons();
         if self.visible() {
+            self.load_icons();
             if let Some(scan) = self.scan.clone() {
                 self.emit("scan", scan);
             }
@@ -432,6 +495,8 @@ impl App {
         }
         if self.visible() {
             self.refresh(false, false, true);
+        } else {
+            self.release_ui_memory();
         }
     }
 
@@ -466,6 +531,7 @@ impl App {
             else {
                 continue;
             };
+            let mut command_spawned = false;
             match rule.action {
                 RuleAction::Notify => {}
                 RuleAction::Throttle => {
@@ -612,13 +678,60 @@ impl App {
                         }
                     }
                 }
+                RuleAction::Delete => {
+                    if self.acting || self.scanner.is_some() {
+                        message.push_str(" 別の処理が実行中のため自動削除を見送りました。");
+                    } else {
+                        let matched: Vec<StorageItem> = self
+                            .scan
+                            .as_ref()
+                            .map(|scan| {
+                                scan.items
+                                    .iter()
+                                    .filter(|item| rule.matches_action_item(item, now))
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if matched.is_empty() {
+                            message.push_str(" 完全に削除できる対象はありませんでした。");
+                        } else {
+                            let count = matched.len();
+                            self.auto_delete(rule.title(), matched);
+                            message.push_str(&format!(
+                                " 対象 {count} 件の完全削除を開始しました。"
+                            ));
+                        }
+                    }
+                }
+                RuleAction::Command => {
+                    let script = rule.action_command.clone().unwrap_or_default();
+                    if script.trim().is_empty() {
+                        message.push_str(" 実行するコードがありません。");
+                    } else {
+                        let envs = rule.automation_env(&message);
+                        let rule_title = rule.title();
+                        let proxy = self.proxy.clone();
+                        message.push_str(" コードを実行しています。");
+                        std::thread::spawn(move || {
+                            let pairs: Vec<(&str, &str)> =
+                                envs.iter().map(|(key, value)| (*key, value.as_str())).collect();
+                            let result = run_automation_script(&script, &pairs, 60)
+                                .map_err(|error| error.message);
+                            let _ = proxy.send_event(UserEvent::CommandDone { rule_title, result });
+                        });
+                        command_spawned = true;
+                    }
+                }
             }
             self.rules[index].last = Some(now);
-            self.record(Activity::simple("alert", &rule.title(), &message));
-            if self.visible() {
-                self.emit("message", format!("{} · {}", rule.title(), message));
+            if !command_spawned {
+                self.record(Activity::simple("alert", &rule.title(), &message));
+                if self.visible() {
+                    self.emit("message", format!("{} · {}", rule.title(), message));
+                }
+                self.notify(&rule.title(), &message);
             }
-            self.notify(&rule.title(), &message);
             updated = true;
         }
         if updated {
@@ -628,6 +741,29 @@ impl App {
                 self.refresh(false, false, false);
             }
         }
+    }
+
+    pub(crate) fn handle_command_done(&mut self, rule_title: String, result: Result<String, String>) {
+        let (text, failed) = match result {
+            Ok(output) if output.trim().is_empty() => ("コードを実行しました。".to_string(), false),
+            Ok(output) => (format!("コードを実行しました: {}", output.trim()), false),
+            Err(error) if error.starts_with("コード") => (error, true),
+            Err(error) => (format!("コードの実行に失敗しました: {error}"), true),
+        };
+        self.record(Activity::new(
+            "command",
+            &rule_title,
+            &text,
+            None,
+            None,
+            failed,
+            epoch(),
+        ));
+        if self.visible() {
+            self.emit("message", format!("{rule_title} · {text}"));
+        }
+        self.notify(&rule_title, &text);
+        self.refresh(false, false, false);
     }
 
     pub(crate) fn notify(&mut self, title: &str, body: &str) {
@@ -731,7 +867,7 @@ impl App {
         let prefix = if rule.is_none() {
             ""
         } else {
-            "ルールを適用し、"
+            "オートメーションを適用し、"
         };
         self.record(Activity::simple(
             "lower",
@@ -776,5 +912,22 @@ impl App {
         });
         Ok(())
     }
+}
 
+fn usage_save_due(dirty: bool, now: i64, last_save: i64) -> bool {
+    dirty && (now - last_save >= 60 || now < last_save)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_save_due;
+
+    #[test]
+    fn usage_save_debounces_and_handles_clock_rollback() {
+        assert!(!usage_save_due(false, 1000, 0));
+        assert!(usage_save_due(true, 1000, 0));
+        assert!(!usage_save_due(true, 1059, 1000));
+        assert!(usage_save_due(true, 1060, 1000));
+        assert!(usage_save_due(true, 500, 1000));
+    }
 }

@@ -82,6 +82,21 @@ function actionSummary(r: Rule) {
           : r.actionOwner || r.actionTarget || "整理対象";
       return `${subject}をゴミ箱へ移動`;
     }
+    case "delete": {
+      const subject =
+        r.actionOwner && r.actionTarget
+          ? `${r.actionOwner} の ${r.actionTarget}`
+          : r.actionOwner || r.actionTarget || "整理対象";
+      return `${subject}を完全に削除`;
+    }
+    case "command": {
+      const line = (r.actionCommand || "")
+        .split(/\r?\n/)
+        .map((text) => text.trim())
+        .find((text) => text && !text.startsWith("#!"));
+      if (!line) return "コードを実行";
+      return line.length > 48 ? line.slice(0, 48) + "…" : line;
+    }
     default:
       return "通知して履歴に記録";
   }
@@ -146,14 +161,14 @@ function rulePage(s: Snapshot) {
     <span class="symbol ${rule.trigger}">${icon(triggerIcons[rule.trigger], 20)}</span>
     <button ${attrs("edit-rule", rule.id)}><strong>${esc(describeRule(rule))}</strong>
     <small>${esc(action)}　·　${rule.last ? "前回 " + fmtDate(rule.last) : "まだ検出されていません"}</small></button>
-    ${glyphButton("edit-rule", "編集", "Settings2", rule.id)}${toggle("toggle-rule", rule.enabled, "ルールを有効にする", rule.id)}
+    ${glyphButton("edit-rule", "編集", "Settings2", rule.id)}${toggle("toggle-rule", rule.enabled, "オートメーションを有効にする", rule.id)}
   </div>`;
     })
     .join("");
-  return `<section class="panel"><div class="panel-title"><h2>マイルール</h2>${chip(s.rules.filter((r) => r.enabled).length + " 件が有効", "green")}</div>
-  ${active || empty("ShieldCheck", "ルールを選んで監視を開始", "設定した条件に当てはまると、指定したアクションを実行します。")}
+  return `<section class="panel"><div class="panel-title"><h2>マイオートメーション</h2>${chip(s.rules.filter((r) => r.enabled).length + " 件が有効", "green")}</div>
+  ${active || empty("ShieldCheck", "オートメーションを作成", "設定した条件に当てはまると、指定したアクションを実行します。")}
   <div class="subnote">${icon("Info", 14)}Strata の起動中に監視・実行します。ゴミ箱へ移動した項目は実行履歴から復元できます。</div></section>
-  <div class="group-title"><h2>よく使うルール</h2></div><div class="rule-templates">${templates}</div>
+  <div class="group-title"><h2>テンプレート</h2></div><div class="rule-templates">${templates}</div>
   <section class="panel">${monitorSettings(s.settings)}</section>`;
 }
 function monitorSettings(v: Settings) {
@@ -165,7 +180,7 @@ function monitorSettings(v: Settings) {
     ) +
     settingLine(
       "容量を再計測する間隔",
-      "容量ルールが有効なときに、スキャンを繰り返します。",
+      "容量オートメーションが有効なときに、スキャンを繰り返します。",
       `<select data-setting="interval" aria-label="再計測の間隔">${optionList([30, 60, 180, 360, 720, 1440], v.interval, (n) => (Number(n) >= 60 ? Number(n) / 60 + "時間" : n + "分"))}</select>`,
     )
   );
@@ -179,6 +194,8 @@ function historyPage(s: Snapshot) {
     restore: "Undo2",
     alert: "Bell",
     rule: "ShieldCheck",
+    command: "CodeXml",
+    delete: "Trash2",
     purge: "Trash2",
   };
   const limits = s.limits
@@ -203,7 +220,7 @@ function historyPage(s: Snapshot) {
     .join("");
   return `${limits ? `<section class="panel"><div class="panel-title"><h2>優先度を調整中</h2></div>${limits}</section>` : ""}
   <section class="panel"><div class="panel-title"><h2>操作と検出の履歴</h2>${chip(s.events.length + " 件")}</div>
-    ${events || empty("History", "まだ履歴はありません", "整理した項目の復元や予防ルールの結果を、ここで確認できます。")}</section>`;
+    ${events || empty("History", "まだ履歴はありません", "整理した項目の復元やオートメーションの結果を、ここで確認できます。")}</section>`;
 }
 function settingsPage(s: Snapshot) {
   const a = s.settings;
@@ -240,6 +257,15 @@ function settingsPage(s: Snapshot) {
       ),
     )
     .join("");
+  const update = s.update ?? { status: "idle" as const, message: "" };
+  const updateBusy = update.status === "checking" || update.status === "downloading";
+  const updateButtons =
+    (updateBusy
+      ? `<button class="button" disabled>${icon("RefreshCw", 15)}アップデートを確認</button>`
+      : button("check-update", "アップデートを確認", "RefreshCw")) +
+    (update.status === "available"
+      ? button("install-update", "今すぐアップデートして再起動", "Download", undefined, "primary")
+      : "");
   return `<section class="panel"><div class="panel-title"><h2>スキャンの範囲</h2>${button("scope", "対象を確認", "List")}</div>
    ${roots}
    ${settingLine("追加フォルダ", "ダウンロード、デスクトップ、外付けディスクなど、必要な場所を選べます。", button("add-folder", "フォルダを追加", "FolderPlus"))}
@@ -252,6 +278,11 @@ function settingsPage(s: Snapshot) {
    ${settingLine("メニューバーにメモリ使用率を表示", "ウインドウを閉じている間も計測を続けます。", toggle("setting", a.menu, "メニューバーに表示", "menu"))}
    ${s.guardAvailable ? settingLine("Memory Guard の履歴を使う", "この Mac にあるメモリとディスクの空き容量の記録を使います。", toggle("setting", a.guardHistory, "Memory Guard を使う", "guardHistory")) : ""}
    ${monitorSettings(a)}
+ </section>
+ <section class="panel"><div class="panel-title"><h2>アップデート</h2>${update.status === "available" && update.version ? chip("v" + update.version, "green") : ""}</div>
+   ${settingLine("Strata v" + s.appVersion, update.message ?? "", `<div class="inline-buttons">${updateButtons}</div>`)}
+   ${update.status === "available" && update.notes ? `<p class="footnote">${esc(update.notes).replaceAll("\n", "<br>")}</p>` : ""}
+   ${settingLine("起動時にアップデートを確認", "", toggle("setting", a.autoUpdate, "起動時にアップデートを確認", "autoUpdate"))}
  </section>
  <section class="panel"><div class="panel-title"><h2>この Mac 内のデータ</h2>${chip("ローカル処理", "green")}</div>
    ${settingLine("AI 用のレポート", "自動送信はしません。コピーする内容を確認してから、必要な場所で使えます。", button("export", "AI に渡す", "Braces"))}

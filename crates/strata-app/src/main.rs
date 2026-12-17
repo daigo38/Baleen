@@ -1,9 +1,11 @@
+mod agent;
 mod app;
 mod assets;
 mod bridge;
 mod controls;
 mod monitoring;
 mod operations;
+mod updater;
 
 use app::{App, UserEvent};
 use std::sync::Arc;

@@ -224,7 +224,11 @@ fn suggestions_require_inactivity_regeneration_and_absence_of_recent_or_running_
     );
     let ids: Vec<String> = list.iter().flat_map(|a| a.item_ids.iter().cloned()).collect();
     assert_eq!(ids, vec![safe.id.clone()]);
-    assert_eq!(list.first().unwrap().bytes, Some(safe.bytes));
+    let workspace = list
+        .iter()
+        .find(|a| a.id == "clean-workspace")
+        .expect("workspace cleanup");
+    assert_eq!(workspace.bytes, Some(safe.bytes));
     settings.age = 60;
     assert!(Advice::make(
         &[safe],
@@ -423,6 +427,138 @@ fn eligible_storage_is_bundled_by_cleanup_group_with_suggested_schedule_trash_ru
             .action_min_age_days,
         Some(30)
     );
+}
+
+#[test]
+fn package_store_covers_eligible_package_caches_and_removes_them_from_clean_cache() {
+    let case = TempCase::new();
+    let yarn = synthetic_full(
+        &case,
+        "Yarn",
+        210 * MIB,
+        45,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::YARN,
+    );
+    let uv = synthetic_full(
+        &case,
+        "uv",
+        3 * GIB,
+        1,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::PYTHON,
+    );
+    let old_cache = synthetic_full(
+        &case,
+        "OldCache",
+        120 * MIB,
+        45,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::CACHES,
+    );
+    let advice = Advice::make(
+        &[yarn.clone(), uv.clone(), old_cache.clone()],
+        None,
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let packaged = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("package-store"))
+        .expect("package store advice");
+    assert_eq!(packaged.item_ids, vec![uv.id.clone(), yarn.id.clone()]);
+    assert!(packaged
+        .command
+        .as_deref()
+        .unwrap()
+        .contains("yarn cache clean"));
+    let clean_cache = advice
+        .iter()
+        .find(|a| a.id == "clean-cache")
+        .expect("clean cache advice");
+    assert_eq!(clean_cache.item_ids, vec![old_cache.id.clone()]);
+    assert_eq!(clean_cache.bytes, Some(old_cache.bytes));
+    assert!(!clean_cache.item_ids.contains(&yarn.id));
+    assert!(!clean_cache.item_ids.contains(&uv.id));
+}
+
+#[test]
+fn storage_advice_orders_strategic_then_urgent_then_impact() {
+    let case = TempCase::new();
+    let models = synthetic_full(&case, "Models", 20 * GIB, 1, None, None, None, Kind::MODELS);
+    let media = synthetic_full(&case, "Media", 18 * GIB, 1, None, None, None, Kind::MEDIA);
+    let sim_a = synthetic_full(&case, "SimA", 10 * GIB, 1, None, None, None, Kind::SIMULATORS);
+    let sim_b = synthetic_full(&case, "SimB", 10 * GIB, 1, None, None, None, Kind::SIMULATORS);
+    let uv = synthetic_full(
+        &case,
+        "uv",
+        3 * GIB,
+        1,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::PYTHON,
+    );
+    let npm = synthetic_full(
+        &case,
+        "npm ストア",
+        3 * GIB,
+        1,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::NPM,
+    );
+    let old_cache = synthetic_full(
+        &case,
+        "OldCache",
+        210 * MIB,
+        45,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Kind::CACHES,
+    );
+    let constrained = live(T, Pressure::Normal, GIB, 5 * GIB, 16.0);
+    let advice = Advice::make(
+        &[models, media, sim_a, sim_b, uv, npm, old_cache],
+        Some(&constrained),
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let storage: Vec<&Advice> = advice
+        .iter()
+        .filter(|a| a.plan() == PlanMetric::Storage)
+        .collect();
+    let index = |id: &str| {
+        storage
+            .iter()
+            .position(|a| a.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    assert!(index("strategy-offload") < index("strategy-cloud"));
+    assert!(index("strategy-cloud") < index("disk-free"));
+    assert!(index("disk-free") < index("simulators"));
+    assert!(index("simulators") < index("package-store"));
+    assert!(index("package-store") < index("clean-cache"));
 }
 
 #[test]
@@ -791,9 +927,9 @@ fn plan_groups_keep_storage_review_separate_from_eligible_cleanup() {
     assert_eq!(
         storage.iter().map(|a| a.action).collect::<Vec<_>>(),
         vec![
-            AdviceAction::Storage,
+            AdviceAction::Free,
             AdviceAction::Inspect,
-            AdviceAction::Free
+            AdviceAction::Storage
         ]
     );
     let cleanup_ids: Vec<String> = storage
@@ -1435,6 +1571,92 @@ fn rule_actions_validate_resolve_targets_and_match_rows_and_items() {
 }
 
 #[test]
+fn delete_rule_action_validates_scans_binds_and_round_trips_json() {
+    let case = TempCase::new();
+    let app = synthetic(&case, "App");
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Storage,
+        "",
+        2.0,
+        1,
+        true,
+        RuleAction::Delete,
+    );
+    assert!(rule.valid());
+    assert!(rule.needs_storage_scan());
+    assert_eq!(rule.action_summary(), "対象の項目を完全に削除");
+    assert!(rule.title().contains("完全に削除"));
+    rule.action_target = Some("unknown".to_string());
+    assert!(!rule.valid());
+    rule.action_target = Some("pnpm".to_string());
+    assert!(rule.valid());
+    rule.action_min_age_days = Some(3651);
+    assert!(!rule.valid());
+    rule.action_min_age_days = Some(-1);
+    assert!(!rule.valid());
+    rule.action_min_age_days = Some(30);
+    assert!(rule.valid());
+    rule.action_owner_id = Some("0123456789abcdef0123".to_string());
+    assert!(rule.valid());
+    rule.action_owner_id = None;
+    assert!(rule.matches_action_item(&app, T));
+    rule.action_min_age_days = Some(60);
+    assert!(!rule.matches_action_item(&app, T));
+    rule.action_min_age_days = Some(30);
+    let no_cleanup =
+        synthetic_full(&case, "App", 2 * GIB, 45, None, None, None, Kind::PNPM);
+    assert!(!rule.matches_action_item(&no_cleanup, T));
+
+    let mut bound = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Delete,
+    );
+    let item_class =
+        Classification::resource_high(Entity::Project, "/tmp/app", "test");
+    let mut classified = app.clone();
+    classified.classification = Some(item_class.clone());
+    bound.action_owner = Some("App".to_string());
+    bound.bind(None, &[classified], &[]).unwrap();
+    assert_eq!(bound.action_owner_id, Some(item_class.id.clone()));
+
+    let mut encoded_rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Storage,
+        "pnpm",
+        1.0,
+        1,
+        true,
+        RuleAction::Delete,
+    );
+    encoded_rule.action_min_age_days = Some(14);
+    let value = serde_json::to_value(&encoded_rule).unwrap();
+    assert_eq!(value["action"], "delete");
+    let back: Rule = serde_json::from_value(value).unwrap();
+    assert_eq!(back, encoded_rule);
+
+    let mut notify_scan = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    assert!(!notify_scan.needs_storage_scan());
+    notify_scan.action = RuleAction::Delete;
+    assert!(notify_scan.needs_storage_scan());
+    notify_scan.enabled = false;
+    assert!(!notify_scan.needs_storage_scan());
+}
+
+#[test]
 fn bind_supports_new_triggers_and_actions_without_requiring_running_targets() {
     let case = TempCase::new();
     let mut item = synthetic(&case, "App");
@@ -1606,4 +1828,53 @@ fn rule_action_json_round_trip_and_legacy_defaults() {
     assert_eq!(encoded["scheduleHour"], 7);
     assert_eq!(encoded["scheduleMinute"], 5);
     assert_eq!(encoded["action"], "notify");
+}
+
+#[test]
+fn command_action_validates_script_and_round_trips_json() {
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Schedule,
+        "",
+        0.0,
+        1,
+        true,
+        RuleAction::Command,
+    );
+    rule.schedule_kind = Some(ScheduleKind::Daily);
+    rule.schedule_hour = Some(1);
+    rule.schedule_minute = Some(0);
+    assert!(!rule.valid());
+    rule.action_command = Some("   \n ".to_string());
+    assert!(!rule.valid());
+    rule.action_command = Some("#!/bin/sh\necho ok".to_string());
+    assert!(rule.valid());
+    assert_eq!(rule.action_summary(), "コードを実行");
+    assert!(rule.title().contains("コードを実行"));
+    rule.action_owner_id = Some("0123456789abcdef0123".to_string());
+    assert!(!rule.valid());
+    rule.action_owner_id = None;
+    rule.action_command = Some(format!("#!{}", "a".repeat(16384)));
+    assert!(!rule.valid());
+    rule.action_command = Some("#!/usr/bin/env python3\nprint('ok')".to_string());
+    let value = serde_json::to_value(&rule).unwrap();
+    assert_eq!(value["action"], "command");
+    assert_eq!(value["actionCommand"], "#!/usr/bin/env python3\nprint('ok')");
+    let decoded: Rule = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, rule);
+
+    let legacy = serde_json::json!({
+        "id": new_uuid(),
+        "trigger": "schedule",
+        "threshold": 0.0,
+        "seconds": 1,
+        "enabled": true,
+        "action": "command",
+        "scheduleKind": "daily",
+        "scheduleHour": 1,
+        "scheduleMinute": 0,
+    });
+    let decoded: Rule = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.action_command, None);
+    assert!(!decoded.valid());
 }

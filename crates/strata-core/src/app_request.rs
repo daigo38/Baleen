@@ -132,7 +132,10 @@ impl LiveSample {
             if app.pid == std::process::id() as i32 {
                 continue;
             }
-            if app.bundle_id.as_deref() == Some("local.strata.Strata") {
+            if matches!(
+                app.bundle_id.as_deref(),
+                Some("jp.co.ai-zen.Strata" | "local.strata.Strata")
+            ) {
                 continue;
             }
             let Some(path) = app.path else {
