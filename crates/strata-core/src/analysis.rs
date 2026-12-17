@@ -792,12 +792,34 @@ impl Advice {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum RuleTrigger {
     Storage,
     Free,
+    MemoryFree,
     Pressure,
     Cpu,
+    MemoryDelta,
+    FreeDelta,
+    StorageDelta,
+    Schedule,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleKind {
+    Daily,
+    Interval,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleAction {
+    #[default]
+    Notify,
+    Throttle,
+    Quit,
+    Trash,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -805,17 +827,115 @@ pub enum RuleTrigger {
 pub struct Rule {
     pub id: String,
     pub trigger: RuleTrigger,
+    #[serde(default)]
     pub target: String,
     pub threshold: f64,
+    #[serde(default)]
     pub seconds: i64,
     pub enabled: bool,
-    pub throttle: bool,
+    #[serde(default)]
+    pub action: RuleAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_kind: Option<ScheduleKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_minute: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_owner: Option<String>,
+    #[serde(
+        default,
+        rename = "actionOwnerID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_owner_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_min_age_days: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub storage_owner: Option<String>,
     #[serde(rename = "ownerID", skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
+}
+
+fn format_threshold(value: f64) -> String {
+    let raw = if value.fract() == 0.0 && value.abs() < 1.0e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    };
+    let (integer, fraction) = match raw.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        None => (raw.as_str(), None),
+    };
+    let (sign, digits) = match integer.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", integer),
+    };
+    let mut grouped = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    match fraction {
+        Some(fraction) => format!("{sign}{grouped}.{fraction}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+fn baseline_sample(samples: &[SamplePoint], at: i64, window_secs: i64) -> Option<&SamplePoint> {
+    let target = at - window_secs;
+    let lower = target - 120;
+    let upper = at - (window_secs / 2).max(60);
+    samples
+        .iter()
+        .filter(|point| point.at >= lower && point.at <= upper)
+        .min_by_key(|point| (point.at - target).abs())
+}
+
+fn daily_scheduled_at(rule: &Rule, at: i64) -> Option<i64> {
+    use chrono::{Datelike, Local, TimeZone};
+    let local = Local.timestamp_opt(at, 0).single()?;
+    let hour = rule.schedule_hour? as u32;
+    let minute = rule.schedule_minute? as u32;
+    Local
+        .with_ymd_and_hms(
+            local.year(),
+            local.month(),
+            local.day(),
+            hour,
+            minute,
+            0,
+        )
+        .single()
+        .map(|value| value.timestamp())
+}
+
+pub fn initial_last_for_schedule(rule: &Rule, now: i64) -> Option<i64> {
+    if rule.trigger != RuleTrigger::Schedule {
+        return None;
+    }
+    match rule.schedule_kind {
+        Some(ScheduleKind::Interval) => Some(now),
+        Some(ScheduleKind::Daily) => {
+            let scheduled_at = daily_scheduled_at(rule, now)?;
+            if now >= scheduled_at {
+                Some(now)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
 }
 
 impl Rule {
@@ -826,7 +946,7 @@ impl Rule {
         threshold: f64,
         seconds: i64,
         enabled: bool,
-        throttle: bool,
+        action: RuleAction,
     ) -> Self {
         Self {
             id: id.into(),
@@ -835,7 +955,16 @@ impl Rule {
             threshold,
             seconds,
             enabled,
-            throttle,
+            action,
+            window_minutes: None,
+            schedule_kind: None,
+            schedule_hour: None,
+            schedule_minute: None,
+            interval_minutes: None,
+            action_target: None,
+            action_owner: None,
+            action_owner_id: None,
+            action_min_age_days: None,
             last: None,
             storage_owner: None,
             owner_id: None,
@@ -869,25 +998,129 @@ impl Rule {
         same && (self.target.is_empty() || item.kind.as_str() == self.target)
     }
 
+    pub fn effective_process_target(&self) -> Option<(&str, Option<&str>)> {
+        if !matches!(self.action, RuleAction::Throttle | RuleAction::Quit) {
+            return None;
+        }
+        if let Some(target) = self
+            .action_target
+            .as_deref()
+            .filter(|target| !target.is_empty())
+        {
+            return Some((target, self.action_owner_id.as_deref()));
+        }
+        if matches!(self.trigger, RuleTrigger::Cpu | RuleTrigger::MemoryDelta)
+            && !self.target.is_empty()
+        {
+            return Some((self.target.as_str(), self.owner_id.as_deref()));
+        }
+        None
+    }
+
+    pub fn matches_action_row(&self, row: &RuntimeRow) -> bool {
+        let Some((target, owner_id)) = self.effective_process_target() else {
+            return false;
+        };
+        match owner_id {
+            Some(id) => row
+                .classification
+                .as_ref()
+                .map(|classification| classification.id == id)
+                .unwrap_or(false),
+            None => row.owner == target,
+        }
+    }
+
+    pub fn matches_action_item(&self, item: &StorageItem, now: i64) -> bool {
+        if self.action != RuleAction::Trash {
+            return false;
+        }
+        if item.cleanup.is_none() || item.partial || LocalStore::protects(&item.path) {
+            return false;
+        }
+        let days = self.action_min_age_days.unwrap_or(0);
+        if days > 0 && !item.inactive(days, now) {
+            return false;
+        }
+        let action_owner = self
+            .action_owner
+            .as_deref()
+            .filter(|owner| !owner.is_empty());
+        let action_target = self
+            .action_target
+            .as_deref()
+            .filter(|target| !target.is_empty());
+        if self.action_owner_id.is_none()
+            && action_owner.is_none()
+            && action_target.is_none()
+            && matches!(self.trigger, RuleTrigger::Storage | RuleTrigger::StorageDelta)
+            && !self.matches_item(item)
+        {
+            return false;
+        }
+        let owner_matches = if let Some(id) = &self.action_owner_id {
+            item.classification
+                .as_ref()
+                .map(|classification| &classification.id == id)
+                .unwrap_or(false)
+        } else if let Some(owner) = action_owner {
+            item.owner == owner
+        } else {
+            true
+        };
+        if !owner_matches {
+            return false;
+        }
+        if let Some(kind) = action_target {
+            if item.kind.as_str() != kind {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn needs_storage_scan(&self) -> bool {
+        self.enabled
+            && (matches!(self.trigger, RuleTrigger::Storage | RuleTrigger::StorageDelta)
+                || self.action == RuleAction::Trash)
+    }
+
     pub fn bind(
         &mut self,
         previous: Option<&Rule>,
         items: &[StorageItem],
         rows: &[RuntimeRow],
     ) -> Result<(), Failure> {
-        let name = if self.trigger == RuleTrigger::Cpu {
+        self.bind_trigger(previous, items, rows)?;
+        self.bind_action(previous, items, rows)
+    }
+
+    fn bind_trigger(
+        &mut self,
+        previous: Option<&Rule>,
+        items: &[StorageItem],
+        rows: &[RuntimeRow],
+    ) -> Result<(), Failure> {
+        let process_trigger = matches!(self.trigger, RuleTrigger::Cpu | RuleTrigger::MemoryDelta);
+        let storage_trigger =
+            matches!(self.trigger, RuleTrigger::Storage | RuleTrigger::StorageDelta);
+        if !process_trigger && !storage_trigger {
+            self.owner_id = None;
+            return Ok(());
+        }
+        let name = if process_trigger {
             self.target.clone()
         } else {
             self.storage_owner.clone().unwrap_or_default()
         };
-        self.owner_id = None;
         if name.is_empty() {
+            self.owner_id = None;
             return Ok(());
         }
         if let Some(previous) = previous {
             if previous.trigger == self.trigger {
                 if let Some(prior_id) = &previous.owner_id {
-                    let same = if self.trigger == RuleTrigger::Cpu {
+                    let same = if process_trigger {
                         previous.target == name
                     } else {
                         previous.storage_owner.as_deref() == Some(name.as_str())
@@ -899,7 +1132,7 @@ impl Rule {
                 }
             }
         }
-        let ids: AHashSet<String> = if self.trigger == RuleTrigger::Cpu {
+        let ids: AHashSet<String> = if process_trigger {
             rows.iter()
                 .filter(|row| row.owner == name)
                 .filter_map(|row| {
@@ -919,7 +1152,7 @@ impl Rule {
                 })
                 .collect()
         };
-        if ids.len() != 1 {
+        if ids.len() > 1 {
             return Err(Failure::new(
                 "対象を一意に識別できません。最新の一覧から選び直してください。",
             ));
@@ -928,55 +1161,124 @@ impl Rule {
         Ok(())
     }
 
-    pub fn title(&self) -> String {
-        let format_threshold = |value: f64| -> String {
-            let raw = if value.fract() == 0.0 && value.abs() < 1.0e15 {
-                format!("{}", value as i64)
-            } else {
-                format!("{value}")
-            };
-            let (integer, fraction) = match raw.split_once('.') {
-                Some((integer, fraction)) => (integer, Some(fraction)),
-                None => (raw.as_str(), None),
-            };
-            let (sign, digits) = match integer.strip_prefix('-') {
-                Some(rest) => ("-", rest),
-                None => ("", integer),
-            };
-            let mut grouped = String::new();
-            for (index, ch) in digits.chars().enumerate() {
-                if index > 0 && (digits.len() - index) % 3 == 0 {
-                    grouped.push(',');
+    fn bind_action(
+        &mut self,
+        previous: Option<&Rule>,
+        items: &[StorageItem],
+        rows: &[RuntimeRow],
+    ) -> Result<(), Failure> {
+        match self.action {
+            RuleAction::Notify => {
+                self.action_owner_id = None;
+                Ok(())
+            }
+            RuleAction::Trash => {
+                let name = self.action_owner.clone().unwrap_or_default();
+                if name.is_empty() {
+                    self.action_owner_id = None;
+                    return Ok(());
                 }
-                grouped.push(ch);
+                if let Some(previous) = previous {
+                    if previous.action == RuleAction::Trash
+                        && previous.action_owner.as_deref() == Some(name.as_str())
+                    {
+                        if let Some(prior_id) = &previous.action_owner_id {
+                            self.action_owner_id = Some(prior_id.clone());
+                            return Ok(());
+                        }
+                    }
+                }
+                let ids: AHashSet<String> = items
+                    .iter()
+                    .filter(|item| item.owner == name)
+                    .filter_map(|item| {
+                        item.classification
+                            .as_ref()
+                            .map(|classification| classification.id.clone())
+                    })
+                    .collect();
+                if ids.len() > 1 {
+                    return Err(Failure::new(
+                        "対象を一意に識別できません。最新の一覧から選び直してください。",
+                    ));
+                }
+                self.action_owner_id = ids.into_iter().next();
+                Ok(())
             }
-            match fraction {
-                Some(fraction) => format!("{sign}{grouped}.{fraction}"),
-                None => format!("{sign}{grouped}"),
+            RuleAction::Throttle | RuleAction::Quit => {
+                let name = self.action_target.clone().unwrap_or_default();
+                if name.is_empty() {
+                    self.action_owner_id = None;
+                    return Ok(());
+                }
+                if matches!(self.trigger, RuleTrigger::Cpu | RuleTrigger::MemoryDelta)
+                    && self.target == name
+                {
+                    if let Some(id) = &self.owner_id {
+                        self.action_owner_id = Some(id.clone());
+                        return Ok(());
+                    }
+                }
+                if let Some(previous) = previous {
+                    if previous.action == self.action
+                        && previous.action_target.as_deref() == Some(name.as_str())
+                    {
+                        if let Some(prior_id) = &previous.action_owner_id {
+                            self.action_owner_id = Some(prior_id.clone());
+                            return Ok(());
+                        }
+                    }
+                }
+                let ids: AHashSet<String> = rows
+                    .iter()
+                    .filter(|row| row.owner == name)
+                    .filter_map(|row| {
+                        row.classification
+                            .as_ref()
+                            .map(|classification| classification.id.clone())
+                    })
+                    .collect();
+                if ids.len() > 1 {
+                    return Err(Failure::new(
+                        "対象を一意に識別できません。最新の一覧から選び直してください。",
+                    ));
+                }
+                self.action_owner_id = ids.into_iter().next();
+                Ok(())
             }
-        };
+        }
+    }
+
+    fn storage_subject(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(owner) = &self.storage_owner {
+            parts.push(owner.clone());
+        }
+        if !self.target.is_empty() {
+            parts.push(self.target.clone());
+        }
+        if parts.is_empty() {
+            "スキャン対象".to_string()
+        } else {
+            parts.join(" の ")
+        }
+    }
+
+    pub fn trigger_summary(&self) -> String {
         match self.trigger {
-            RuleTrigger::Storage => {
-                let mut parts: Vec<String> = Vec::new();
-                if let Some(owner) = &self.storage_owner {
-                    parts.push(owner.clone());
-                }
-                if !self.target.is_empty() {
-                    parts.push(self.target.clone());
-                }
-                let subject = if parts.is_empty() {
-                    "スキャン対象".to_string()
-                } else {
-                    parts.join(" の ")
-                };
-                format!(
-                    "{subject} が {} GiB 以上",
-                    format_threshold(self.threshold)
-                )
-            }
+            RuleTrigger::Storage => format!(
+                "{} が {} GiB 以上",
+                self.storage_subject(),
+                format_threshold(self.threshold)
+            ),
             RuleTrigger::Free => format!(
                 "内蔵ディスクの空きが {} GiB 以下",
                 format_threshold(self.threshold)
+            ),
+            RuleTrigger::MemoryFree => format!(
+                "メモリの空きが {} GiB 以下で {} 秒継続",
+                format_threshold(self.threshold),
+                self.seconds
             ),
             RuleTrigger::Pressure => {
                 format!("メモリの警告・危険が {} 秒継続", self.seconds)
@@ -991,50 +1293,185 @@ impl Rule {
                 format_threshold(self.threshold),
                 self.seconds
             ),
+            RuleTrigger::MemoryDelta => {
+                let window = self.window_minutes.unwrap_or(0);
+                let subject = if self.target.is_empty() {
+                    "メモリ使用量".to_string()
+                } else {
+                    format!("{} のメモリ使用量", self.target)
+                };
+                format!(
+                    "直近{}分で{}が {} GiB 以上増加",
+                    window,
+                    subject,
+                    format_threshold(self.threshold)
+                )
+            }
+            RuleTrigger::FreeDelta => format!(
+                "直近{}分で内蔵ディスクの空きが {} GiB 以上減少",
+                self.window_minutes.unwrap_or(0),
+                format_threshold(self.threshold)
+            ),
+            RuleTrigger::StorageDelta => format!(
+                "{} が前回のスキャンから {} GiB 以上増加",
+                self.storage_subject(),
+                format_threshold(self.threshold)
+            ),
+            RuleTrigger::Schedule => match self.schedule_kind {
+                Some(ScheduleKind::Daily) => format!(
+                    "毎日 {:02}:{:02}",
+                    self.schedule_hour.unwrap_or(0),
+                    self.schedule_minute.unwrap_or(0)
+                ),
+                Some(ScheduleKind::Interval) => {
+                    format!("{} 分ごと", self.interval_minutes.unwrap_or(0))
+                }
+                None => "定刻".to_string(),
+            },
+        }
+    }
+
+    pub fn action_summary(&self) -> String {
+        match self.action {
+            RuleAction::Notify => "通知".to_string(),
+            RuleAction::Throttle => match self.effective_process_target() {
+                Some((target, _)) => format!("{} の優先度を下げる", target),
+                None => "バックグラウンド優先度を下げる".to_string(),
+            },
+            RuleAction::Quit => match self.effective_process_target() {
+                Some((target, _)) => format!("{} を終了", target),
+                None => "対象アプリを終了".to_string(),
+            },
+            RuleAction::Trash => "対象の項目をゴミ箱へ移動".to_string(),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        if self.action == RuleAction::Notify {
+            self.trigger_summary()
+        } else {
+            format!("{} → {}", self.trigger_summary(), self.action_summary())
         }
     }
 
     pub fn valid(&self) -> bool {
-        if !is_uuid(&self.id)
-            || !self.threshold.is_finite()
-            || self.target.chars().count() >= 512
-            || self.threshold <= 0.0
-            || self.threshold > 1_000_000.0
-            || !(1..=86400).contains(&self.seconds)
-        {
+        if !is_uuid(&self.id) || !self.threshold.is_finite() {
             return false;
         }
-        if let Some(owner_id) = &self.owner_id {
-            if !AppRequest::valid_id(owner_id)
-                || !((self.trigger == RuleTrigger::Storage && self.storage_owner.is_some())
-                    || (self.trigger == RuleTrigger::Cpu && !self.target.is_empty()))
-            {
-                return false;
-            }
+        if self.target.chars().count() >= 512 {
+            return false;
         }
         if let Some(owner) = &self.storage_owner {
-            if self.trigger != RuleTrigger::Storage
+            if !matches!(self.trigger, RuleTrigger::Storage | RuleTrigger::StorageDelta)
                 || owner.is_empty()
                 || owner.chars().count() >= 512
             {
                 return false;
             }
         }
-        if self.trigger == RuleTrigger::Cpu && self.threshold > 100.0 {
+        if let Some(target) = &self.action_target {
+            if target.chars().count() >= 512 {
+                return false;
+            }
+        }
+        if let Some(owner) = &self.action_owner {
+            if owner.chars().count() >= 512 {
+                return false;
+            }
+        }
+        if !(1..=86400).contains(&self.seconds) {
             return false;
         }
-        if self.trigger == RuleTrigger::Storage
-            && !self.target.is_empty()
-            && Kind::from_raw(&self.target).is_none()
-        {
-            return false;
+        match self.trigger {
+            RuleTrigger::Pressure | RuleTrigger::Schedule => {
+                if !(0.0..=1_000_000.0).contains(&self.threshold) {
+                    return false;
+                }
+            }
+            RuleTrigger::Cpu => {
+                if self.threshold <= 0.0 || self.threshold > 100.0 {
+                    return false;
+                }
+            }
+            _ => {
+                if self.threshold <= 0.0 || self.threshold > 1_000_000.0 {
+                    return false;
+                }
+            }
         }
-        if self.throttle
-            && (self.trigger != RuleTrigger::Cpu
-                || self.target.is_empty()
-                || self.seconds < 30)
-        {
-            return false;
+        match self.trigger {
+            RuleTrigger::MemoryDelta | RuleTrigger::FreeDelta => {
+                if !matches!(self.window_minutes, Some(1..=1440)) {
+                    return false;
+                }
+            }
+            RuleTrigger::Storage | RuleTrigger::StorageDelta => {
+                if !self.target.is_empty() && Kind::from_raw(&self.target).is_none() {
+                    return false;
+                }
+            }
+            RuleTrigger::Schedule => {
+                let ok = match self.schedule_kind {
+                    Some(ScheduleKind::Daily) => {
+                        matches!(self.schedule_hour, Some(0..=23))
+                            && matches!(self.schedule_minute, Some(0..=59))
+                    }
+                    Some(ScheduleKind::Interval) => {
+                        matches!(self.interval_minutes, Some(1..=10080))
+                    }
+                    None => false,
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        if let Some(owner_id) = &self.owner_id {
+            let allowed = match self.trigger {
+                RuleTrigger::Storage | RuleTrigger::StorageDelta => self
+                    .storage_owner
+                    .as_deref()
+                    .is_some_and(|owner| !owner.is_empty()),
+                RuleTrigger::Cpu | RuleTrigger::MemoryDelta => !self.target.is_empty(),
+                _ => false,
+            };
+            if !AppRequest::valid_id(owner_id) || !allowed {
+                return false;
+            }
+        }
+        if let Some(action_owner_id) = &self.action_owner_id {
+            let allowed = match self.action {
+                RuleAction::Trash => true,
+                RuleAction::Throttle | RuleAction::Quit => self
+                    .action_target
+                    .as_deref()
+                    .is_some_and(|target| !target.is_empty()),
+                RuleAction::Notify => false,
+            };
+            if !AppRequest::valid_id(action_owner_id) || !allowed {
+                return false;
+            }
+        }
+        match self.action {
+            RuleAction::Notify => {}
+            RuleAction::Throttle | RuleAction::Quit => {
+                if self.effective_process_target().is_none() {
+                    return false;
+                }
+            }
+            RuleAction::Trash => {
+                if let Some(target) = &self.action_target {
+                    if !target.is_empty() && Kind::from_raw(target).is_none() {
+                        return false;
+                    }
+                }
+                if let Some(days) = self.action_min_age_days {
+                    if !(0..=3650).contains(&days) {
+                        return false;
+                    }
+                }
+            }
         }
         true
     }
@@ -1061,6 +1498,7 @@ pub struct RuleEvaluator {
     start: AHashMap<String, i64>,
     previous: AHashMap<String, i64>,
     fired: AHashSet<String>,
+    slots: AHashMap<String, i64>,
 }
 
 impl Default for RuleEvaluator {
@@ -1075,6 +1513,7 @@ impl RuleEvaluator {
             start: AHashMap::new(),
             previous: AHashMap::new(),
             fired: AHashSet::new(),
+            slots: AHashMap::new(),
         }
     }
 
@@ -1082,6 +1521,7 @@ impl RuleEvaluator {
         self.start.remove(id);
         self.previous.remove(id);
         self.fired.remove(id);
+        self.slots.remove(id);
     }
 
     pub fn check(
@@ -1089,11 +1529,15 @@ impl RuleEvaluator {
         rule: &Rule,
         sample: Option<&LiveSample>,
         items: Option<&[StorageItem]>,
+        samples: &[SamplePoint],
         at: i64,
     ) -> Option<String> {
         if !rule.enabled || !rule.valid() {
             self.reset(&rule.id);
             return None;
+        }
+        if rule.trigger == RuleTrigger::Schedule {
+            return self.check_schedule(rule, at);
         }
         let condition: bool;
         let value: String;
@@ -1119,6 +1563,14 @@ impl RuleEvaluator {
                 }
                 condition = sample.free as f64 <= rule.threshold * GIB as f64;
                 value = format!("空き容量は {} です。", number(sample.free));
+            }
+            RuleTrigger::MemoryFree => {
+                let Some(sample) = sample else {
+                    return None;
+                };
+                let remaining = sample.physical.saturating_sub(sample.used);
+                condition = remaining as f64 <= rule.threshold * GIB as f64;
+                value = format!("メモリの空きは {} です。", number(remaining));
             }
             RuleTrigger::Pressure => {
                 let Some(sample) = sample else {
@@ -1147,6 +1599,76 @@ impl RuleEvaluator {
                 condition = load >= rule.threshold;
                 value = format!("現在の使用率は {:.1}% です。", load);
             }
+            RuleTrigger::MemoryDelta => {
+                let Some(sample) = sample else {
+                    return None;
+                };
+                let Some(window) = rule.window_minutes else {
+                    return None;
+                };
+                let Some(baseline) = baseline_sample(samples, at, window * 60) else {
+                    return None;
+                };
+                let current: u64;
+                let previous: u64;
+                if rule.target.is_empty() {
+                    current = sample.used;
+                    let Some(entry) = baseline.memory else {
+                        return None;
+                    };
+                    previous = entry;
+                } else {
+                    current = sample
+                        .rows
+                        .iter()
+                        .filter(|row| rule.matches_row(row))
+                        .map(|row| row.memory)
+                        .sum();
+                    previous = baseline.memory_top.get(&rule.target).copied().unwrap_or(0);
+                }
+                let growth = current.saturating_sub(previous);
+                condition = growth as f64 >= rule.threshold * GIB as f64;
+                value = format!(
+                    "直近{}分でメモリ使用量が {} 増えました。",
+                    window,
+                    number(growth)
+                );
+            }
+            RuleTrigger::FreeDelta => {
+                let Some(sample) = sample else {
+                    return None;
+                };
+                let Some(window) = rule.window_minutes else {
+                    return None;
+                };
+                let Some(baseline) = baseline_sample(samples, at, window * 60) else {
+                    return None;
+                };
+                let Some(previous) = baseline.free else {
+                    return None;
+                };
+                let drop = previous.saturating_sub(sample.free);
+                condition = drop as f64 >= rule.threshold * GIB as f64;
+                value = format!(
+                    "直近{}分で空き容量が {} 減りました。現在の空きは {} です。",
+                    window,
+                    number(drop),
+                    number(sample.free)
+                );
+            }
+            RuleTrigger::StorageDelta => {
+                let Some(items) = items else {
+                    return None;
+                };
+                let growth: u64 = items
+                    .iter()
+                    .filter(|item| rule.matches_item(item))
+                    .map(|item| item.delta.unwrap_or(0).max(0) as u64)
+                    .sum();
+                condition = growth as f64 >= rule.threshold * GIB as f64;
+                value = format!("前回のスキャンから {} 増えました。", number(growth));
+            }
+            RuleTrigger::Schedule => unreachable!(),
         }
         if self.evaluate(rule, condition, at) {
             Some(value)
@@ -1155,8 +1677,54 @@ impl RuleEvaluator {
         }
     }
 
+    fn check_schedule(&mut self, rule: &Rule, at: i64) -> Option<String> {
+        match rule.schedule_kind {
+            Some(ScheduleKind::Daily) => {
+                let scheduled_at = daily_scheduled_at(rule, at)?;
+                let fresh_slot = self
+                    .slots
+                    .get(&rule.id)
+                    .copied()
+                    .map_or(true, |slot| slot < scheduled_at);
+                if at >= scheduled_at
+                    && rule.last.map_or(true, |last| last < scheduled_at)
+                    && fresh_slot
+                {
+                    self.slots.insert(rule.id.clone(), scheduled_at);
+                    Some(format!(
+                        "予定時刻（{:02}:{:02}）になりました。",
+                        rule.schedule_hour.unwrap_or(0),
+                        rule.schedule_minute.unwrap_or(0)
+                    ))
+                } else {
+                    None
+                }
+            }
+            Some(ScheduleKind::Interval) => {
+                let Some(interval) = rule.interval_minutes else {
+                    return None;
+                };
+                let interval_secs = interval * 60;
+                let since = match rule.last {
+                    Some(last) => last,
+                    None => *self.start.entry(rule.id.clone()).or_insert(at),
+                };
+                if at - since >= interval_secs {
+                    self.start.remove(&rule.id);
+                    Some(format!("{} 分ごとの予定時刻になりました。", interval))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+
     fn evaluate(&mut self, rule: &Rule, condition: bool, at: i64) -> bool {
-        let timed = rule.trigger == RuleTrigger::Cpu || rule.trigger == RuleTrigger::Pressure;
+        let timed = matches!(
+            rule.trigger,
+            RuleTrigger::Cpu | RuleTrigger::Pressure | RuleTrigger::MemoryFree
+        );
         if let Some(last) = self.previous.get(&rule.id).copied() {
             if timed && (at < last || at - last > 20) {
                 self.reset(&rule.id);
@@ -1184,4 +1752,3 @@ impl RuleEvaluator {
         true
     }
 }
-

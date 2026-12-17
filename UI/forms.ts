@@ -1,7 +1,7 @@
-import { attrs, button, chip, esc, icon, badge } from "./visual";
+import { attrs, button, chip, esc, icon, badge, pressureLabel } from "./visual";
 import { axisOptions, defaultPins, dimensionNames, GiB, size, total } from "./model";
-import { optionList, settingLine, toggle } from "./pages";
-import type { DataItem, Rule, Snapshot, Trigger, ViewState } from "./schema";
+import { optionList, settingLine } from "./pages";
+import type { DataItem, Rule, RuleAction, ScheduleKind, Snapshot, Trigger, ViewState } from "./schema";
 import type { Sheet } from "./details";
 import { note } from "./details";
 
@@ -77,79 +77,174 @@ export function storageSize(items: DataItem[], target: string, owner?: string) {
     (i) => i.bytes,
   );
 }
-export function initialRule(t: Trigger, target: string, items: DataItem[], owner?: string): Rule {
-  const bytes = storageSize(items, target, owner);
+function optionsFor(
+  choices: (string | number)[],
+  value: string | number,
+  format?: (n: string | number) => string,
+) {
+  const list = choices.some((n) => String(n) === String(value)) ? choices : [...choices, value];
+  return optionList(list, value, format);
+}
+export function initialRule(
+  t: Trigger,
+  target: string,
+  items: DataItem[],
+  owner?: string,
+  action: RuleAction = "notify",
+): Rule {
+  const bytes = t === "storage" ? storageSize(items, target, owner) : 0;
   const threshold =
     t === "storage"
       ? Math.max(0.1, Math.ceil((bytes / GiB) * 12) / 10)
-      : t === "cpu"
-        ? target
-          ? 5
-          : 80
-        : t === "free"
-          ? 30
-          : 1;
-  return {
+      : t === "free"
+        ? 30
+        : t === "memoryFree"
+          ? 2
+          : t === "pressure"
+            ? 1
+            : t === "cpu"
+              ? target
+                ? 5
+                : 80
+              : t === "memoryDelta"
+                ? target
+                  ? 1
+                  : 2
+                : t === "freeDelta"
+                  ? 5
+                  : 1;
+  const rule: Rule = {
     id: crypto.randomUUID(),
     trigger: t,
     target,
-    storageOwner: t === "storage" && owner ? owner : undefined,
+    storageOwner: (t === "storage" || t === "storageDelta") && owner ? owner : undefined,
     threshold,
     seconds: 60,
     enabled: true,
-    throttle: false,
+    action,
   };
+  if (t === "memoryDelta") rule.windowMinutes = 15;
+  if (t === "freeDelta") rule.windowMinutes = 60;
+  if (t === "schedule") {
+    rule.scheduleKind = "daily";
+    rule.scheduleHour = 3;
+    rule.scheduleMinute = 0;
+    rule.intervalMinutes = 60;
+  }
+  if (action === "trash") rule.actionMinAgeDays = 7;
+  return rule;
 }
 export function ruleSheet(s: Snapshot, r: Rule): Sheet {
   const t = r.trigger;
+  const action: RuleAction = r.action ?? "notify";
   const exists = s.rules.some((existing) => existing.id === r.id);
-  const headers: [Trigger, string][] = [
-    ["storage", "アプリ・種類別の容量"],
-    ["free", "内蔵ディスクの空き"],
-    ["cpu", "CPU 使用率"],
-    ["pressure", "メモリプレッシャー"],
+  const kindTrigger = t === "storage" || t === "storageDelta";
+  const appTrigger = t === "cpu" || t === "memoryDelta";
+  const timed = t === "memoryFree" || t === "pressure" || t === "cpu";
+  const windowed = t === "memoryDelta" || t === "freeDelta";
+  const cpu = t === "cpu";
+  const triggerGroups: [string, [Trigger, string][]][] = [
+    [
+      "残量・使用量",
+      [
+        ["memoryFree", "メモリ残量"],
+        ["free", "内蔵ディスクの空き"],
+        ["pressure", "メモリプレッシャー"],
+        ["cpu", "CPU 使用率"],
+        ["storage", "アプリ・種類別の容量"],
+      ],
+    ],
+    [
+      "変化量",
+      [
+        ["memoryDelta", "メモリの増加量"],
+        ["freeDelta", "ディスク空きの減少量"],
+        ["storageDelta", "容量の増加量"],
+      ],
+    ],
+    ["時間", [["schedule", "時間スケジュール"]]],
   ];
-  const storage = t === "storage",
-    cpu = t === "cpu",
-    timed = cpu || t === "pressure";
-  const candidates = new Set(
-    (s.live?.rows || [])
-      .filter((row) => row.adjustable || row.terminable || row.memory > 100 * 2 ** 20)
-      .map((p) => p.owner),
+  const trigger = settingLine(
+    "トリガー",
+    "",
+    `<select id="rule-trigger" aria-label="トリガー">${triggerGroups
+      .map(
+        ([label, options]) =>
+          `<optgroup label="${esc(label)}">${options
+            .map(
+              ([key, name]) =>
+                `<option value="${key}" ${key === t ? "selected" : ""}>${esc(name)}</option>`,
+            )
+            .join("")}</optgroup>`,
+      )
+      .join("")}</select>`,
   );
-  if (r.target && cpu) candidates.add(r.target);
-  const choices = storage
-    ? [...new Set([...categories(s).map(([k]) => k), ...(r.target ? [r.target] : [])])]
-    : [...candidates].sort((a, b) => a.localeCompare(b));
-  const owners = storage
+  const owners = kindTrigger
     ? [
-        ...new Set([...(s.scan?.items || []).map((i) => i.owner), ...(r.storageOwner ? [r.storageOwner] : [])]),
+        ...new Set(
+          [
+            ...(s.scan?.items || []).map((i) => i.owner),
+            ...(r.storageOwner ? [r.storageOwner] : []),
+          ].filter(Boolean),
+        ),
       ].sort((a, b) => a.localeCompare(b))
     : [];
-  const selectedOwner = storage
+  const ownerLine = kindTrigger
     ? settingLine(
         "アプリ・プロジェクト",
         "",
-        `<select id="rule-storage-owner" aria-label="アプリ・プロジェクト">${optionList(["", ...owners], r.storageOwner || "", (n) => String(n) || "すべて")}</select>`,
+        `<select id="rule-storage-owner" aria-label="アプリ・プロジェクト">${optionList(
+          ["", ...owners],
+          r.storageOwner || "",
+          (n) => String(n) || "すべて",
+        )}</select>`,
       )
     : "";
-  const target =
-    storage || cpu
+  let targetLine = "";
+  if (kindTrigger) {
+    const kinds = [
+      ...new Set([...categories(s).map(([k]) => k), ...(r.target ? [r.target] : [])]),
+    ].filter(Boolean);
+    targetLine = settingLine(
+      "データの種類",
+      "",
+      `<select id="rule-target" aria-label="データの種類">${optionList(
+        ["", ...kinds],
+        r.target || "",
+        (n) => String(n) || "すべての種類",
+      )}</select>`,
+    );
+  } else if (appTrigger) {
+    const candidates = new Set<string>();
+    for (const row of s.live?.rows || []) {
+      if (row.adjustable || row.terminable || row.memory > 100 * 2 ** 20) candidates.add(row.owner);
+    }
+    if (r.target) candidates.add(r.target);
+    const choices = [...candidates].sort((a, b) => a.localeCompare(b));
+    targetLine = settingLine(
+      "アプリ・プロジェクト",
+      "",
+      `<select id="rule-target" aria-label="対象">${optionList(
+        ["", ...choices],
+        r.target || "",
+        (n) => String(n) || "Mac 全体",
+      )}</select>`,
+    );
+  }
+  const thresholdTitle =
+    t === "free" || t === "memoryFree"
+      ? "この容量以下"
+      : t === "cpu"
+        ? "この使用率以上"
+        : t === "memoryDelta" || t === "storageDelta"
+          ? "この増加量以上"
+          : t === "freeDelta"
+            ? "この減少量以上"
+            : "この容量以上";
+  const thresholdLine =
+    t !== "pressure" && t !== "schedule"
       ? settingLine(
-          storage ? "データの種類" : "アプリ・プロジェクト",
-          "",
-          `<select id="rule-target" aria-label="対象">${optionList(["", ...choices], r.target, (n) => String(n) || (storage ? "すべての種類" : "Mac 全体"))}</select>`,
-        )
-      : "";
-  const trigger = settingLine(
-    "監視するもの",
-    "",
-    `<select id="rule-trigger" aria-label="条件">${headers.map(([k, label]) => `<option value="${k}" ${k === t ? "selected" : ""}>${label}</option>`).join("")}</select>`,
-  );
-  const threshold =
-    t !== "pressure"
-      ? settingLine(
-          t === "free" ? "この容量以下" : cpu ? "この使用率以上" : "この容量以上",
+          thresholdTitle,
           cpu ? "Mac 全体を 100% とします。" : "",
           `<div class="number"><input type="number" id="rule-threshold" min="0.1" max="${cpu ? 100 : 1000000}" step="0.1" required aria-label="しきい値" value="${r.threshold}"><span>${cpu ? "%" : "GiB"}</span></div>`,
         )
@@ -157,53 +252,274 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
   const duration = timed
     ? settingLine(
         "継続時間",
-        cpu ? "" : "macOS が警告・危険と判定した時間です。",
-        `<select id="rule-seconds" aria-label="継続時間">${optionList([30, 60, 120, 300, 600, 1800], r.seconds, (n) => (Number(n) >= 60 ? Number(n) / 60 + "分" : n + "秒"))}</select>`,
+        t === "pressure"
+          ? "macOS が警告・危険と判定した時間です。"
+          : t === "memoryFree"
+            ? "残量が少ない状態が続いた時間です。"
+            : "",
+        `<select id="rule-seconds" aria-label="継続時間">${optionsFor(
+          [30, 60, 120, 300, 600, 1800],
+          r.seconds ?? 60,
+          (n) => (Number(n) >= 60 ? Number(n) / 60 + "分" : n + "秒"),
+        )}</select>`,
       )
     : "";
-  const actual = r.ownerID
-    ? storageSize(s.scan?.items.filter((i) => i.classification?.id === r.ownerID) || [], r.target)
-    : storageSize(s.scan?.items || [], r.target, r.storageOwner);
-  const current = storage
-    ? "対象の合計は " + size(actual) + " です。"
-    : t === "free"
-      ? "現在の空きは " + size(s.live?.free || 0) + " です。"
-      : "";
-  const adjustable = s.live?.rows.some(
-    (row) => (r.ownerID ? row.classification?.id === r.ownerID : row.owner === r.target) && row.adjustable,
-  );
-  const auto =
-    cpu && r.target && (adjustable || r.throttle)
-      ? settingLine(
-          "背面での優先度を自動で下げる",
-          "最も負荷の高い対象プロセスを最大10分間調整します。アプリが前面に戻ると解除します。",
-          toggle("throttle-toggle", r.throttle, "自動調整"),
+  const windowLine = windowed
+    ? settingLine(
+        "比較期間",
+        "直近のこの期間と比べて増減を判定します。",
+        `<select id="rule-window" aria-label="比較期間">${optionsFor(
+          [5, 15, 30, 60, 360, 1440],
+          r.windowMinutes ?? (t === "memoryDelta" ? 15 : 60),
+          (n) => (Number(n) < 60 ? `${n}分` : `${Number(n) / 60}時間`),
+        )}</select>`,
+      )
+    : "";
+  let scheduleLines = "";
+  if (t === "schedule") {
+    const scheduleKind: ScheduleKind = r.scheduleKind ?? "daily";
+    const hour = String(r.scheduleHour ?? 3).padStart(2, "0");
+    const minute = String(r.scheduleMinute ?? 0).padStart(2, "0");
+    const kindLine = settingLine(
+      "スケジュール",
+      "",
+      `<select id="rule-schedule-kind" aria-label="スケジュールの種類">${optionList(
+        ["daily", "interval"],
+        scheduleKind,
+        (n) => (String(n) === "daily" ? "毎日 指定時刻" : "一定間隔ごと"),
+      )}</select>`,
+    );
+    const detail =
+      scheduleKind === "daily"
+        ? settingLine(
+            "実行する時刻",
+            "",
+            `<input type="time" id="rule-time" aria-label="実行する時刻" value="${hour}:${minute}">`,
+          )
+        : settingLine(
+            "実行する間隔",
+            "",
+            `<select id="rule-interval" aria-label="実行する間隔">${optionsFor(
+              [15, 30, 60, 180, 360, 720, 1440],
+              r.intervalMinutes ?? 60,
+              (n) => (Number(n) >= 60 ? `${Number(n) / 60}時間` : `${n}分`),
+            )}</select>`,
+          );
+    scheduleLines = kindLine + detail;
+  }
+  const live = s.live;
+  const actual = kindTrigger
+    ? r.ownerID
+      ? storageSize(
+          (s.scan?.items || []).filter((i) => i.classification?.id === r.ownerID),
+          r.target,
         )
+      : storageSize(s.scan?.items || [], r.target, r.storageOwner)
+    : 0;
+  let current = "";
+  if (kindTrigger) current = "対象の合計は " + size(actual) + " です。";
+  else if (t === "free" || t === "freeDelta")
+    current = live ? "現在の空きは " + size(live.free) + " です。" : "";
+  else if (t === "memoryFree")
+    current = live
+      ? "現在のメモリ残量は " + size(Math.max(0, live.physical - live.used)) + " です。"
       : "";
-  const policy = r.throttle
-    ? "ディスクやネットワークの処理も遅くなる場合があります。優先度は実行履歴からすぐに戻せます。"
-    : "条件を満たすと実行履歴に記録" +
-      (s.settings.notify ? "し、macOS に通知します。" : "します。システム通知は設定から有効にできます。");
+  else if (t === "pressure")
+    current = live ? "現在のメモリプレッシャーは " + pressureLabel[live.pressure] + " です。" : "";
+  else if (t === "cpu")
+    current = live?.cpu != null ? "現在の CPU 使用率は " + live.cpu.toFixed(1) + "% です。" : "";
+  else if (t === "memoryDelta")
+    current = live ? "現在のメモリ使用量は " + size(live.used) + " です。" : "";
+  const actionLabels: [RuleAction, string][] = [
+    ["notify", "通知して履歴に記録"],
+    ["throttle", "背面で優先度を下げる（10分間）"],
+    ["quit", "アプリを通常終了する"],
+    ["trash", "整理対象をゴミ箱へ移動する"],
+  ];
+  const actionLine = settingLine(
+    "アクション",
+    "",
+    `<select id="rule-action" aria-label="アクション">${actionLabels
+      .map(
+        ([key, label]) =>
+          `<option value="${key}" ${key === action ? "selected" : ""}>${esc(label)}</option>`,
+      )
+      .join("")}</select>`,
+  );
+  let actionDetail = "";
+  if (action === "throttle" || action === "quit") {
+    const choices = new Set<string>();
+    for (const row of s.live?.rows || []) {
+      if (action === "throttle" ? row.adjustable : row.terminable) choices.add(row.owner);
+    }
+    if (r.actionTarget) choices.add(r.actionTarget);
+    if (r.target) choices.add(r.target);
+    const list = [...choices].sort((a, b) => a.localeCompare(b));
+    const selected = r.actionTarget || (appTrigger ? r.target : "") || "";
+    const label = action === "throttle" ? "対象のアプリ・プロジェクト" : "終了するアプリ";
+    actionDetail = settingLine(
+      label,
+      "",
+      `<select id="rule-action-target" aria-label="${esc(label)}">${optionList(
+        ["", ...list],
+        selected,
+        (n) => String(n) || "アプリを選択",
+      )}</select>`,
+    );
+  } else if (action === "trash") {
+    const actionOwners = [
+      ...new Set(
+        [
+          ...(s.scan?.items || []).map((i) => i.owner),
+          ...(s.live?.rows || []).map((row) => row.owner),
+          ...(r.actionOwner ? [r.actionOwner] : []),
+        ].filter(Boolean),
+      ),
+    ].sort((a, b) => a.localeCompare(b));
+    const actionKinds = [
+      ...new Set([...categories(s).map(([k]) => k), ...(r.actionTarget ? [r.actionTarget] : [])]),
+    ].filter(Boolean);
+    actionDetail =
+      settingLine(
+        "アプリ・プロジェクト",
+        "",
+        `<select id="rule-action-owner" aria-label="アプリ・プロジェクト">${optionList(
+          ["", ...actionOwners],
+          r.actionOwner || "",
+          (n) => String(n) || "すべて",
+        )}</select>`,
+      ) +
+      settingLine(
+        "データの種類",
+        "",
+        `<select id="rule-action-target" aria-label="データの種類">${optionList(
+          ["", ...actionKinds],
+          r.actionTarget || "",
+          (n) => String(n) || "すべて",
+        )}</select>`,
+      ) +
+      settingLine(
+        "未使用期間",
+        "最後の参照と更新がこの期間以上前の項目だけを移動します。",
+        `<select id="rule-action-age" aria-label="未使用期間">${optionList(
+          [0, 7, 14, 30, 60, 90],
+          r.actionMinAgeDays ?? 7,
+          (n) => (Number(n) === 0 ? "指定なし（すべて）" : `${n}日以上`),
+        )}</select>`,
+      );
+  }
+  const actionPolicies: Record<RuleAction, string> = {
+    notify: "履歴に記録し通知します（設定で通知が有効な場合）。",
+    throttle: "背面にある対象プロセスの優先度を最大10分間下げます。前面に戻ると自動解除します。",
+    quit: "背面にあるアプリに通常終了を依頼します。前面で使用中は終了しません。",
+    trash:
+      "キャッシュ・ビルド出力など再生成できる安全な項目だけをゴミ箱へ移動します。履歴から復元できます。",
+  };
   const footer =
     (exists ? button("delete-rule", "削除", "Trash2", r.id, "quiet") : "") +
     button("close", "キャンセル") +
     button("save-rule", exists ? "保存" : "ルールを追加", "Check", undefined, "primary");
   return {
     title: exists ? "予防ルールを編集" : "予防ルールを作成",
-    body: `<div id="rule-form">${trigger}${selectedOwner}${target}${threshold}${duration}
-   ${current ? `<div class="form-stat">${chip(current, "blue")}</div>` : ""}
-   ${auto}${note(policy, r.throttle)}
-   <p class="footnote">Strata の起動中に監視します。${storage ? "容量の再計測は " + s.settings.interval + " 分ごとです。" : ""}</p></div>`,
+    body: `<div id="rule-form">
+  <section class="rule-section">
+    <h3 class="rule-section-title">トリガー（きっかけ）</h3>
+    ${trigger}${ownerLine}${targetLine}${thresholdLine}${duration}${windowLine}${scheduleLines}
+    ${current ? `<div class="form-stat">${chip(current, "blue")}</div>` : ""}
+  </section>
+  <section class="rule-section">
+    <h3 class="rule-section-title">アクション（実行すること）</h3>
+    ${actionLine}${actionDetail}
+    ${note(actionPolicies[action])}
+  </section>
+  <p class="footnote">Strata の起動中に監視します。${kindTrigger ? "容量の再計測は " + s.settings.interval + " 分ごとです。" : ""}</p>
+</div>`,
     foot: footer,
   };
 }
 export function readRule(r: Rule) {
   const threshold = document.getElementById("rule-threshold") as HTMLInputElement | null;
   const seconds = document.getElementById("rule-seconds") as HTMLSelectElement | null;
+  const target = document.getElementById("rule-target") as HTMLSelectElement | null;
+  const storageOwner = document.getElementById("rule-storage-owner") as HTMLSelectElement | null;
+  const windowEl = document.getElementById("rule-window") as HTMLSelectElement | null;
+  const scheduleKindEl = document.getElementById("rule-schedule-kind") as HTMLSelectElement | null;
+  const time = document.getElementById("rule-time") as HTMLInputElement | null;
+  const interval = document.getElementById("rule-interval") as HTMLSelectElement | null;
+  const actionEl = document.getElementById("rule-action") as HTMLSelectElement | null;
+  const actionTarget = document.getElementById("rule-action-target") as HTMLSelectElement | null;
+  const actionOwner = document.getElementById("rule-action-owner") as HTMLSelectElement | null;
+  const actionAge = document.getElementById("rule-action-age") as HTMLSelectElement | null;
   if (threshold && !threshold.reportValidity()) return undefined;
-  return {
+  const trigger = r.trigger;
+  const kindTrigger = trigger === "storage" || trigger === "storageDelta";
+  const appTrigger = trigger === "cpu" || trigger === "memoryDelta";
+  const next: Rule = {
     ...r,
-    threshold: threshold?.valueAsNumber ?? r.threshold,
+    threshold: threshold ? threshold.valueAsNumber : r.threshold,
     seconds: seconds ? Number(seconds.value) : r.seconds,
+    target: target ? target.value : kindTrigger || appTrigger ? r.target : "",
+    storageOwner: kindTrigger
+      ? storageOwner
+        ? storageOwner.value || undefined
+        : r.storageOwner
+      : undefined,
+    windowMinutes:
+      trigger === "memoryDelta" || trigger === "freeDelta"
+        ? windowEl
+          ? Number(windowEl.value)
+          : r.windowMinutes
+        : undefined,
   };
+  if (trigger === "schedule") {
+    const scheduleKind: ScheduleKind =
+      (scheduleKindEl?.value as ScheduleKind | undefined) ?? r.scheduleKind ?? "daily";
+    next.scheduleKind = scheduleKind;
+    if (time?.value) {
+      const [hour, minute] = time.value.split(":").map(Number);
+      if (Number.isFinite(hour) && Number.isFinite(minute)) {
+        next.scheduleHour = hour;
+        next.scheduleMinute = minute;
+      }
+    } else {
+      next.scheduleHour = r.scheduleHour ?? 3;
+      next.scheduleMinute = r.scheduleMinute ?? 0;
+    }
+    next.intervalMinutes = interval ? Number(interval.value) : r.intervalMinutes ?? 60;
+  } else {
+    next.scheduleKind = undefined;
+    next.scheduleHour = undefined;
+    next.scheduleMinute = undefined;
+    next.intervalMinutes = undefined;
+  }
+  const action: RuleAction = (actionEl?.value as RuleAction | undefined) ?? r.action ?? "notify";
+  next.action = action;
+  next.actionTarget = undefined;
+  next.actionOwner = undefined;
+  next.actionOwnerID = undefined;
+  next.actionMinAgeDays = undefined;
+  if (action === "throttle" || action === "quit") {
+    const fallback = appTrigger ? r.target : "";
+    const value = actionTarget ? actionTarget.value : r.actionTarget ?? "";
+    if (!r.actionTarget && value === fallback) {
+      next.actionTarget = undefined;
+      next.actionOwnerID = undefined;
+    } else {
+      next.actionTarget = value || undefined;
+      next.actionOwnerID = value && value === r.actionTarget ? r.actionOwnerID : undefined;
+    }
+  } else if (action === "trash") {
+    const value = actionTarget ? actionTarget.value : r.actionTarget ?? "";
+    const owner = actionOwner ? actionOwner.value : r.actionOwner ?? "";
+    next.actionTarget = value || undefined;
+    next.actionOwner = owner || undefined;
+    next.actionMinAgeDays = actionAge ? Number(actionAge.value) : r.actionMinAgeDays ?? 7;
+    next.actionOwnerID =
+      value === (r.actionTarget ?? "") && owner === (r.actionOwner ?? "")
+        ? r.actionOwnerID
+        : undefined;
+  }
+  if (next.target !== r.target || next.storageOwner !== r.storageOwner) next.ownerID = undefined;
+  if (!appTrigger) next.ownerID = undefined;
+  return next;
 }

@@ -20,8 +20,8 @@ pub use actions::{
     ReviewLine, TrashRecord,
 };
 pub use analysis::{
-    evidence_for, Advice, AdviceAction, EvidenceRange, PlanMetric, PressureEvidence, PressureGroup,
-    Rule, RuleEvaluator, RuleTrigger,
+    evidence_for, initial_last_for_schedule, Advice, AdviceAction, EvidenceRange, PlanMetric,
+    PressureEvidence, PressureGroup, Rule, RuleAction, RuleEvaluator, RuleTrigger, ScheduleKind,
 };
 pub use app_request::AppRequest;
 pub use catalog::{Catalog, Partition, Tool};

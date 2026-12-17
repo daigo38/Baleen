@@ -2,8 +2,8 @@ use crate::app::{event_values, App, ResultMessage};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use strata_core::{
-    epoch, physical_directory, subpath, Activity, Discovery, Failure, Inspector, PlanMetric, Rule,
-    SamplePoint, StorageItem,
+    epoch, initial_last_for_schedule, physical_directory, subpath, Activity, Discovery, Failure,
+    Inspector, PlanMetric, Rule, RuleAction, RuleTrigger, SamplePoint, StorageItem,
 };
 use strata_core::storage::Kind;
 
@@ -205,7 +205,21 @@ impl App {
                         .map(|live| live.rows.clone())
                         .unwrap_or_default();
                     rule.bind(old.as_ref(), &scan_items, &live_rows)?;
-                    rule.last = old.as_ref().and_then(|item| item.last);
+                    let schedule_unchanged = old
+                        .as_ref()
+                        .map(|previous| {
+                            previous.trigger == rule.trigger
+                                && previous.schedule_kind == rule.schedule_kind
+                                && previous.schedule_hour == rule.schedule_hour
+                                && previous.schedule_minute == rule.schedule_minute
+                                && previous.interval_minutes == rule.interval_minutes
+                        })
+                        .unwrap_or(false);
+                    if schedule_unchanged || rule.trigger != RuleTrigger::Schedule {
+                        rule.last = old.as_ref().and_then(|item| item.last);
+                    } else {
+                        rule.last = initial_last_for_schedule(&rule, epoch());
+                    }
                     let mut list: Vec<Rule> = self
                         .rules
                         .iter()
@@ -221,9 +235,15 @@ impl App {
                         .map(|previous| {
                             previous.target != rule.target
                                 || previous.owner_id != rule.owner_id
+                                || previous.action_target != rule.action_target
+                                || previous.action_owner != rule.action_owner
+                                || previous.action_owner_id != rule.action_owner_id
                         })
                         .unwrap_or(true);
-                    if !rule.enabled || changed_target || !rule.throttle {
+                    if !rule.enabled
+                        || changed_target
+                        || rule.action != RuleAction::Throttle
+                    {
                         self.clear_expired(false, Some(&rule.id));
                     }
                     self.record(Activity::simple(

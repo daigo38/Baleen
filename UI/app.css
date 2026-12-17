@@ -2225,7 +2225,8 @@ body.collapsed .pin {
   transform: translateX(14px);
 }
 select,
-.number input {
+.number input,
+input[type="time"] {
   height: 32px;
   padding: 0 9px;
   border-radius: 8px;
@@ -2239,6 +2240,9 @@ select {
   max-width: 230px;
   cursor: pointer;
 }
+input[type="time"] {
+  width: 102px;
+}
 .number input {
   width: 83px;
   text-align: right;
@@ -2247,6 +2251,25 @@ select {
   gap: 7px;
   color: var(--secondary);
   font-weight: 500;
+}
+.rule-section + .rule-section {
+  margin-top: 18px;
+  padding-top: 17px;
+  border-top: 1px solid var(--line);
+}
+.rule-section-title {
+  margin: 0 0 3px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--secondary);
+}
+.rule-section-title + .config-line {
+  border-top: 0;
+  padding-top: 3px;
+}
+.rule-section .note {
+  margin-top: 13px;
 }
 .form-stat {
   margin-block: 6px;

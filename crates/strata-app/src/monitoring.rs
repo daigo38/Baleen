@@ -3,8 +3,8 @@ use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
 use strata_core::{
     auto_scan_trigger, epoch, leaf, Activity, CapacityHistory, Failure, FileIdentity, Limit,
-    LiveSample, LocalStore, ProcessPolicy, Rule, RuleTrigger, RuntimeIndex, SamplePoint,
-    ScanProgress, ScanResult, StorageItem, StorageScanner,
+    LiveSample, LocalStore, ProcessPolicy, Rule, RuleAction, RuleTrigger, RuntimeIndex,
+    SamplePoint, ScanProgress, ScanResult, StorageItem, StorageScanner,
 };
 
 impl App {
@@ -85,10 +85,7 @@ impl App {
             });
         }
         if !self.acting && self.scanner.is_none() {
-            let has_storage_rule = self
-                .rules
-                .iter()
-                .any(|rule| rule.enabled && rule.trigger == RuleTrigger::Storage);
+            let has_storage_rule = self.rules.iter().any(Rule::needs_storage_scan);
             let trigger = auto_scan_trigger(
                 t,
                 self.scan.as_ref().map(|scan| scan.at),
@@ -137,7 +134,7 @@ impl App {
     if (!count('#plan-content.' + metric)) return false
   }}
   document.querySelector('[data-action="page"][data-value="rules"]').click()
-  return count('.rule-template') === 4
+  return count('.rule-template') === 6
 }})()"#
         );
         self.self_test_checking = true;
@@ -465,57 +462,154 @@ impl App {
             if !rule.enabled {
                 continue;
             }
-            let Some(mut message) = self.evaluator.check(&rule, sample, items, now) else {
+            let Some(mut message) = self.evaluator.check(&rule, sample, items, &self.points, now)
+            else {
                 continue;
             };
-            if rule.throttle && rule.owner_id.is_some() {
-                if let Some(snapshot) = sample {
-                    let front = strata_platform::frontmost_app().map(|app| app.pid);
-                    let active = snapshot
-                        .rows
-                        .iter()
-                        .any(|row| rule.matches_row(row) && Some(row.pid) == front);
-                    let candidate = snapshot
-                        .rows
-                        .iter()
-                        .filter(|row| {
-                            rule.matches_row(row)
-                                && row.adjustable
-                                && !row.limited
-                                && row.cpu.unwrap_or(0.0) > 0.0
-                        })
-                        .max_by(|left, right| {
-                            left.cpu
-                                .unwrap_or(0.0)
-                                .partial_cmp(&right.cpu.unwrap_or(0.0))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                    let can_throttle = if active {
-                        false
-                    } else {
-                        candidate
-                            .map(|row| {
-                                !self.limits.iter().any(|limit| {
+            match rule.action {
+                RuleAction::Notify => {}
+                RuleAction::Throttle => {
+                    let snapshot = sample.cloned().or_else(|| self.live.clone());
+                    if let Some(snapshot) = snapshot {
+                        let front = strata_platform::frontmost_app().map(|app| app.pid);
+                        let active = snapshot
+                            .rows
+                            .iter()
+                            .any(|row| rule.matches_action_row(row) && Some(row.pid) == front);
+                        if active {
+                            message.push_str(" 前面で使用中のため優先度は変更していません。");
+                        } else {
+                            let candidates: Vec<_> = snapshot
+                                .rows
+                                .iter()
+                                .filter(|row| {
+                                    rule.matches_action_row(row)
+                                        && row.adjustable
+                                        && !row.limited
+                                })
+                                .cloned()
+                                .collect();
+                            let memory_trigger = matches!(
+                                rule.trigger,
+                                RuleTrigger::MemoryFree
+                                    | RuleTrigger::MemoryDelta
+                                    | RuleTrigger::Pressure
+                            );
+                            let candidate = if memory_trigger {
+                                candidates.into_iter().max_by_key(|row| row.memory)
+                            } else {
+                                let by_cpu = candidates
+                                    .iter()
+                                    .filter(|row| row.cpu.unwrap_or(0.0) > 0.0)
+                                    .max_by(|left, right| {
+                                        left.cpu
+                                            .unwrap_or(0.0)
+                                            .partial_cmp(&right.cpu.unwrap_or(0.0))
+                                            .unwrap_or(std::cmp::Ordering::Equal)
+                                    })
+                                    .cloned();
+                                if by_cpu.is_some() {
+                                    by_cpu
+                                } else if !matches!(rule.trigger, RuleTrigger::Cpu) {
+                                    candidates.into_iter().max_by_key(|row| row.memory)
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(row) = candidate {
+                                let already = self.limits.iter().any(|limit| {
                                     limit.owner == row.owner
                                         || limit.rule.as_deref() == Some(rule.id.as_str())
-                                })
-                            })
-                            .unwrap_or(false)
-                    };
-                    if can_throttle {
-                        if let Some(row) = candidate {
-                            match self.throttle(row, Some(&rule)) {
-                                Ok(()) => message
-                                    .push_str(" 最も負荷の高い対象の優先度を10分間下げました。"),
-                                Err(error) => {
-                                    message.push(' ');
-                                    message.push_str(&error.message);
+                                });
+                                if !already {
+                                    match self.throttle(&row, Some(&rule)) {
+                                        Ok(()) => {
+                                            message.push_str(" 優先度を10分間下げました。");
+                                        }
+                                        Err(error) => {
+                                            message.push(' ');
+                                            message.push_str(&error.message);
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+                RuleAction::Quit => {
+                    let snapshot = sample.cloned().or_else(|| self.live.clone());
+                    if let Some(snapshot) = snapshot {
+                        let front = strata_platform::frontmost_app().map(|app| app.pid);
+                        let active = snapshot
+                            .rows
+                            .iter()
+                            .any(|row| rule.matches_action_row(row) && Some(row.pid) == front);
+                        if active {
+                            message.push_str(" 前面で使用中のため終了を見送りました。");
+                        } else {
+                            let mut seen: Vec<i32> = Vec::new();
+                            let rows: Vec<_> = snapshot
+                                .rows
+                                .iter()
+                                .filter(|row| {
+                                    rule.matches_action_row(row)
+                                        && row.terminable
+                                        && !seen.contains(&row.pid)
+                                        && {
+                                            seen.push(row.pid);
+                                            true
+                                        }
+                                })
+                                .cloned()
+                                .collect();
+                            if rows.is_empty() {
+                                message.push_str(" 終了できるプロセスが見つかりませんでした。");
+                            } else {
+                                let mut quit_any = false;
+                                let mut last_error: Option<String> = None;
+                                for row in rows {
+                                    match self.quit_process(&row) {
+                                        Ok(()) => quit_any = true,
+                                        Err(error) => last_error = Some(error.message),
+                                    }
+                                }
+                                if quit_any {
+                                    message.push_str(" 通常終了を依頼しました。");
+                                } else if let Some(error) = last_error {
+                                    message.push(' ');
+                                    message.push_str(&error);
+                                } else {
+                                    message
+                                        .push_str(" 終了できるプロセスが見つかりませんでした。");
+                                }
+                            }
+                        }
+                    }
+                }
+                RuleAction::Trash => {
+                    if self.acting || self.scanner.is_some() {
+                        message.push_str(" 別の処理が実行中のため自動整理を見送りました。");
                     } else {
-                        message
-                            .push_str(" 前面で使用中か、変更できるプロセスがないため優先度は変更していません。");
+                        let matched: Vec<StorageItem> = self
+                            .scan
+                            .as_ref()
+                            .map(|scan| {
+                                scan.items
+                                    .iter()
+                                    .filter(|item| rule.matches_action_item(item, now))
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if matched.is_empty() {
+                            message.push_str(" ゴミ箱へ移動できる対象はありませんでした。");
+                        } else {
+                            let count = matched.len();
+                            self.auto_trash(rule.title(), matched);
+                            message.push_str(&format!(
+                                " 対象 {count} 件のゴミ箱への移動を開始しました。"
+                            ));
+                        }
                     }
                 }
             }

@@ -13,6 +13,8 @@ import type {
   Progress,
   Review,
   Rule,
+  RuleAction,
+  ScheduleKind,
   Snapshot,
   Trigger,
   ViewState,
@@ -359,9 +361,26 @@ function openFolder(id: string, components: string[]) {
   busy("内訳を計測中", "browsing");
   send("inspect", { id, components });
 }
-function openRule(trigger: Trigger = "storage", target: string = "", owner?: string) {
-  push({ name: "rule", rule: initialRule(trigger, target, rawItems(), owner) });
+function openRule(
+  trigger: Trigger = "storage",
+  target: string = "",
+  owner?: string,
+  action?: RuleAction,
+) {
+  push({ name: "rule", rule: initialRule(trigger, target, rawItems(), owner, action) });
 }
+const ruleSelectIds = new Set([
+  "rule-trigger",
+  "rule-target",
+  "rule-storage-owner",
+  "rule-schedule-kind",
+  "rule-action",
+  "rule-action-target",
+  "rule-action-owner",
+  "rule-action-age",
+  "rule-window",
+  "rule-interval",
+]);
 function setSearch() {
   if (v.page !== "map") navigate("map");
   showSearch = true;
@@ -824,9 +843,12 @@ function click(action: string, value: string, el: HTMLElement) {
     case "new-rule":
       openRule("storage", value || "キャッシュ");
       break;
-    case "new-trigger":
-      openRule(value as Trigger, value === "storage" ? "キャッシュ" : "");
+    case "new-trigger": {
+      const trigger = value as Trigger;
+      const action = (el.dataset.ruleAction as RuleAction | undefined) || undefined;
+      openRule(trigger, trigger === "storage" ? "キャッシュ" : "", undefined, action);
       break;
+    }
     case "rule-owner":
       openRule("cpu", value);
       break;
@@ -838,13 +860,6 @@ function click(action: string, value: string, el: HTMLElement) {
       else send("rule", { rule: { ...rule, enabled: !rule.enabled } });
       break;
     }
-    case "throttle-toggle":
-      if (l?.name === "rule") {
-        l.rule = readRule(l.rule) || l.rule;
-        l.rule.throttle = !l.rule.throttle;
-        drawSheet(true);
-      }
-      break;
     case "save-rule":
       if (l?.name === "rule") {
         const rule = readRule(l.rule);
@@ -1004,21 +1019,73 @@ document.addEventListener("change", (event) => {
     send("setting", { id: el.dataset.setting, value: Number(el.value) });
     return;
   }
-  if (l?.name === "rule" && ["rule-trigger", "rule-target", "rule-storage-owner"].includes(el.id)) {
-    const trigger = el.id === "rule-trigger" ? (el.value as Trigger) : l.rule.trigger;
-    const target =
-      el.id === "rule-target"
-        ? el.value
-        : el.id === "rule-storage-owner"
-          ? l.rule.target
-          : trigger === "storage"
-            ? "キャッシュ"
-            : "";
-    const owner =
-      el.id === "rule-storage-owner" ? el.value : el.id === "rule-target" ? l.rule.storageOwner : undefined;
-    const rule = initialRule(trigger, target, rawItems(), owner);
-    l.rule = { ...rule, id: l.rule.id, enabled: l.rule.enabled };
-    drawSheet();
+  if (l?.name === "rule" && ruleSelectIds.has(el.id)) {
+    const old = l.rule;
+    const current = readRule(old) ?? old;
+    if (el.id === "rule-trigger") {
+      const trigger = el.value as Trigger;
+      const previous = old.trigger;
+      const kind = (t: Trigger) => t === "storage" || t === "storageDelta";
+      const app = (t: Trigger) => t === "cpu" || t === "memoryDelta";
+      const target = kind(trigger)
+        ? kind(previous)
+          ? current.target
+          : "キャッシュ"
+        : app(trigger)
+          ? app(previous)
+            ? current.target
+            : ""
+          : "";
+      const owner = kind(trigger) && kind(previous) ? current.storageOwner : undefined;
+      const base = initialRule(trigger, target, rawItems(), owner, current.action);
+      const process = (a: RuleAction) => a === "throttle" || a === "quit";
+      l.rule = {
+        ...base,
+        id: old.id,
+        enabled: old.enabled,
+        last: old.last,
+        actionTarget: process(current.action) || current.action === "trash" ? current.actionTarget : undefined,
+        actionOwner: current.action === "trash" ? current.actionOwner : undefined,
+        actionOwnerID: process(current.action) || current.action === "trash" ? current.actionOwnerID : undefined,
+        actionMinAgeDays:
+          current.action === "trash" ? current.actionMinAgeDays ?? base.actionMinAgeDays : undefined,
+        ownerID:
+          app(trigger) && app(previous) && current.target === target ? current.ownerID : undefined,
+      };
+      drawSheet();
+    } else if (el.id === "rule-schedule-kind") {
+      const scheduleKind = el.value as ScheduleKind;
+      l.rule = {
+        ...current,
+        scheduleKind,
+        scheduleHour: current.scheduleHour ?? old.scheduleHour ?? 3,
+        scheduleMinute: current.scheduleMinute ?? old.scheduleMinute ?? 0,
+        intervalMinutes: current.intervalMinutes ?? old.intervalMinutes ?? 60,
+      };
+      drawSheet();
+    } else if (el.id === "rule-action") {
+      const action = el.value as RuleAction;
+      const previous = old.action ?? "notify";
+      const process = (a: RuleAction) => a === "throttle" || a === "quit";
+      const compatibleTarget = action === "trash" ? previous === "trash" : process(previous);
+      l.rule = {
+        ...current,
+        action,
+        actionTarget: action === "notify" || !compatibleTarget ? undefined : current.actionTarget,
+        actionOwner: action === "trash" && previous === "trash" ? current.actionOwner : undefined,
+        actionOwnerID:
+          action === "notify" || !compatibleTarget ? undefined : current.actionOwnerID,
+        actionMinAgeDays:
+          action === "trash"
+            ? (previous === "trash" ? current.actionMinAgeDays : undefined) ?? 7
+            : undefined,
+      };
+      drawSheet();
+    } else {
+      l.rule = current;
+      if (el.id === "rule-target" || el.id === "rule-storage-owner") drawSheet();
+    }
+    return;
   }
 });
 document.addEventListener("mouseover", (e) => {

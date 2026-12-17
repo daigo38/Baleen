@@ -47,6 +47,14 @@ pub enum UserEvent {
         history_available: bool,
     },
     TrashFailed(String),
+    AutoTrashDone {
+        rule_title: String,
+        moved_ids: Vec<String>,
+        moved_bytes: u64,
+        failed: usize,
+        history_error: bool,
+        error: Option<String>,
+    },
     PurgeDone {
         id: String,
         result: Result<Activity, String>,
@@ -601,11 +609,8 @@ impl App {
         self.runtime_index = RuntimeIndex::new(self.scan.as_ref());
         self.capacity = loaded.capacity;
         let mut rules = Vec::new();
-        for mut rule in loaded.rules {
+        for rule in loaded.rules {
             if rule.valid() {
-                if rule.throttle && rule.owner_id.is_none() {
-                    rule.throttle = false;
-                }
                 rules.push(rule);
             }
         }
@@ -961,6 +966,21 @@ impl App {
                 self.reviewed.clear();
                 self.fail(&message);
             }
+            UserEvent::AutoTrashDone {
+                rule_title,
+                moved_ids,
+                moved_bytes,
+                failed,
+                history_error,
+                error,
+            } => self.handle_auto_trash_done(
+                rule_title,
+                moved_ids,
+                moved_bytes,
+                failed,
+                history_error,
+                error,
+            ),
             UserEvent::PurgeDone { id, result } => self.handle_purge_done(&id, result),
             UserEvent::RestoreDone { id, result } => self.handle_restore_done(&id, result),
             UserEvent::InspectDone { token, result } => {

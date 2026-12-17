@@ -161,6 +161,175 @@ impl App {
         });
     }
 
+    pub(crate) fn auto_trash(&mut self, rule_title: String, items: Vec<StorageItem>) {
+        if items.is_empty() || self.acting || self.scanner.is_some() || self.testing {
+            return;
+        }
+        self.acting = true;
+        let total = items.len();
+        let store = LocalStore::new(self.store.root.clone());
+        let version = self.scan_version;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let lease = match store.acquire_scan() {
+                Ok(lease) => lease,
+                Err(error) => {
+                    let _ = proxy.send_event(UserEvent::AutoTrashDone {
+                        rule_title,
+                        moved_ids: Vec::new(),
+                        moved_bytes: 0,
+                        failed: total,
+                        history_error: false,
+                        error: Some(error.message),
+                    });
+                    return;
+                }
+            };
+            if store.scan_version() != version {
+                let _ = proxy.send_event(UserEvent::AutoTrashDone {
+                    rule_title,
+                    moved_ids: Vec::new(),
+                    moved_bytes: 0,
+                    failed: total,
+                    history_error: false,
+                    error: Some(
+                        "別のスキャンが完了したため自動整理を見送りました。".to_string(),
+                    ),
+                });
+                return;
+            }
+            let cleaner = CleanupService::new();
+            let mut moved_ids: Vec<String> = Vec::new();
+            let mut moved_bytes: u64 = 0;
+            let mut failed = 0usize;
+            let mut history_error = false;
+            for item in items {
+                let journal_proxy = proxy.clone();
+                let result = cleaner.send_with_journal(&item, |event| {
+                    let (reply, receiver) = std::sync::mpsc::channel();
+                    if journal_proxy
+                        .send_event(UserEvent::AppendHistory {
+                            event: event.clone(),
+                            reply,
+                        })
+                        .is_err()
+                    {
+                        return Err(Failure::new("履歴を保存できません。"));
+                    }
+                    match receiver.recv() {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err(Failure::new("履歴を保存できません。")),
+                    }
+                });
+                match result {
+                    Ok(_) => {
+                        moved_ids.push(item.id.clone());
+                        moved_bytes += item.bytes;
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        let event = Activity::new(
+                            "trash",
+                            &item.name,
+                            &error.message,
+                            None,
+                            None,
+                            true,
+                            epoch(),
+                        );
+                        let (reply, receiver) = std::sync::mpsc::channel();
+                        let sent = proxy
+                            .send_event(UserEvent::AppendHistory { event, reply })
+                            .is_ok();
+                        let stored = sent && matches!(receiver.recv(), Ok(Ok(())));
+                        if !stored {
+                            history_error = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            drop(lease);
+            let _ = proxy.send_event(UserEvent::AutoTrashDone {
+                rule_title,
+                moved_ids,
+                moved_bytes,
+                failed,
+                history_error,
+                error: None,
+            });
+        });
+    }
+
+    pub(crate) fn handle_auto_trash_done(
+        &mut self,
+        rule_title: String,
+        moved_ids: Vec<String>,
+        moved_bytes: u64,
+        failed: usize,
+        history_error: bool,
+        error: Option<String>,
+    ) {
+        self.acting = false;
+        if !moved_ids.is_empty() {
+            if let Some(scan) = &mut self.scan {
+                scan.comparison = None;
+                scan.items.retain(|item| !moved_ids.contains(&item.id));
+            }
+            if let Some(scan) = self.scan.clone() {
+                self.save(&scan, "scan");
+                self.scan_version = self.store.scan_version();
+                self.emit("scan", scan);
+            }
+        }
+        self.refresh(false, false, false);
+        if let Some(message) = error {
+            let text = format!("自動整理を実行できませんでした。{message}");
+            self.record(Activity::new(
+                "trash",
+                &rule_title,
+                &text,
+                None,
+                None,
+                true,
+                epoch(),
+            ));
+            if self.visible() {
+                self.emit("message", format!("{rule_title} · {text}"));
+            }
+            self.notify(&rule_title, &text);
+            return;
+        }
+        let moved = moved_ids.len();
+        let text = if history_error {
+            format!("{moved} 件をゴミ箱に移動しましたが、履歴に書き込めないため残りの処理を中止しました。")
+        } else if failed == 0 {
+            format!(
+                "{} 件をゴミ箱に移動しました（{}）。",
+                moved,
+                number(moved_bytes)
+            )
+        } else {
+            format!(
+                "{} 件をゴミ箱に移動し、{} 件を見送りました。",
+                moved, failed
+            )
+        };
+        self.record(if history_error {
+            Activity::new("trash", &rule_title, &text, None, None, true, epoch())
+        } else {
+            Activity::simple("trash", &rule_title, &text)
+        });
+        if self.visible() {
+            self.emit("message", format!("{rule_title} · {text}"));
+        }
+        self.notify(&rule_title, &text);
+        if !moved_ids.is_empty() {
+            self.start_scan();
+        }
+    }
+
     pub(crate) fn handle_trash_done(
         &mut self,
         moved: Vec<String>,

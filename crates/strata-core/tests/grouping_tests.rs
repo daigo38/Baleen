@@ -270,7 +270,7 @@ fn two_live_processes_with_same_name_use_closest_indexed_project() {
         4.0,
         60,
         true,
-        true,
+        RuleAction::Throttle,
     );
     cpu.bind(None, &scan.items, &rows).unwrap();
     assert!(cpu.matches_row(&instance));
@@ -287,7 +287,7 @@ fn two_live_processes_with_same_name_use_closest_indexed_project() {
         1.0,
         1,
         true,
-        false,
+        RuleAction::Notify,
     );
     storage.storage_owner = Some(instance.owner.clone());
     storage.bind(None, &scan.items, &[]).unwrap();
@@ -330,7 +330,7 @@ fn identity_does_not_change_when_another_site_is_added() {
         1.0,
         1,
         true,
-        false,
+        RuleAction::Notify,
     );
     rule.storage_owner = Some(first.owner.clone());
     rule.bind(None, &one.items, &[]).unwrap();

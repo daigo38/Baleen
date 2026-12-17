@@ -1,4 +1,4 @@
-import type { Rule, Snapshot, Page, Settings, DataItem, Trigger } from "./schema";
+import type { Rule, RuleAction, Snapshot, Page, Settings, DataItem, Trigger } from "./schema";
 import { attrs, button, chip, empty, esc, glyphButton, icon, pressureLabel } from "./visual";
 import type { Icon } from "./visual";
 import { fmtDate, now, relative, shorten, size } from "./model";
@@ -24,43 +24,135 @@ export function ageSelector(settings: Settings) {
 const triggerIcons: Record<Trigger, Icon> = {
   storage: "Layers",
   free: "HardDrive",
-  pressure: "MemoryStick",
+  memoryFree: "MemoryStick",
+  pressure: "Gauge",
   cpu: "Cpu",
+  memoryDelta: "ChartSpline",
+  freeDelta: "ArrowDown",
+  storageDelta: "ArrowUp",
+  schedule: "Clock",
 };
-export function describeRule(r: Rule) {
-  if (r.trigger === "storage")
-    return `${[r.storageOwner, r.target].filter(Boolean).join(" の ") || "スキャン対象の合計"} が ${r.threshold} GiB 以上`;
-  if (r.trigger === "free") return `内蔵ディスクの空きが ${r.threshold} GiB 以下`;
-  if (r.trigger === "pressure") return `メモリの警告・危険が ${r.seconds} 秒続いたとき`;
-  return `${r.target || "Mac 全体"} の CPU 使用率が ${r.threshold}% 以上で ${r.seconds} 秒続いたとき`;
+function triggerSummary(r: Rule) {
+  const window = r.windowMinutes ?? (r.trigger === "memoryDelta" ? 15 : 60);
+  switch (r.trigger) {
+    case "storage":
+      return `${[r.storageOwner, r.target].filter(Boolean).join(" の ") || "スキャン対象の合計"} が ${r.threshold} GiB 以上`;
+    case "free":
+      return `内蔵ディスクの空きが ${r.threshold} GiB 以下`;
+    case "memoryFree":
+      return `メモリ残量が ${r.threshold} GiB 以下（${r.seconds}秒）`;
+    case "pressure":
+      return `メモリの警告・危険が ${r.seconds} 秒続いたとき`;
+    case "cpu":
+      return `${r.target || "Mac 全体"} の CPU 使用率が ${r.threshold}% 以上で ${r.seconds} 秒続いたとき`;
+    case "memoryDelta":
+      return r.target
+        ? `直近${window}分で ${r.target} のメモリ使用量が ${r.threshold} GiB 以上増加`
+        : `直近${window}分でメモリ使用量が ${r.threshold} GiB 以上増加`;
+    case "freeDelta":
+      return `直近${window}分で内蔵ディスクの空きが ${r.threshold} GiB 以上減少`;
+    case "storageDelta":
+      return `${[r.storageOwner, r.target].filter(Boolean).join(" の ") || "スキャン対象の合計"} が前回のスキャンから ${r.threshold} GiB 以上増加`;
+    case "schedule":
+      if (r.scheduleKind === "interval") return `${r.intervalMinutes ?? 60}分ごと`;
+      return `毎日 ${String(r.scheduleHour ?? 0).padStart(2, "0")}:${String(r.scheduleMinute ?? 0).padStart(2, "0")}`;
+  }
 }
-const templateDefs: [Trigger, string, string][] = [
-  ["free", "空き容量の減少", "内蔵ディスクの空きが 30 GiB を下回る前後を検知します。"],
-  ["storage", "種類別の容量", "キャッシュやビルドなど、指定した種類の合計を監視します。"],
-  ["pressure", "メモリの圧迫", "警告・危険が続くときにお知らせします。"],
-  ["cpu", "CPU の高負荷", "アプリを指定して、優先度を自動調整することもできます。"],
+function processTarget(r: Rule) {
+  return (
+    r.actionTarget ||
+    (r.trigger === "cpu" || r.trigger === "memoryDelta" ? r.target : "") ||
+    ""
+  );
+}
+function actionSummary(r: Rule) {
+  switch (r.action) {
+    case "throttle": {
+      const target = processTarget(r);
+      return target ? `${target} を背面で優先度を下げる` : "背面で優先度を下げる";
+    }
+    case "quit": {
+      const target = processTarget(r);
+      return target ? `${target} を通常終了` : "アプリを通常終了";
+    }
+    case "trash": {
+      const subject =
+        r.actionOwner && r.actionTarget
+          ? `${r.actionOwner} の ${r.actionTarget}`
+          : r.actionOwner || r.actionTarget || "整理対象";
+      return `${subject}をゴミ箱へ移動`;
+    }
+    default:
+      return "通知して履歴に記録";
+  }
+}
+export function describeRule(r: Rule) {
+  return `${triggerSummary(r)} → ${actionSummary(r)}`;
+}
+const templateDefs: [Trigger, RuleAction, string, string][] = [
+  [
+    "schedule",
+    "trash",
+    "定期クリーンアップ",
+    "毎日決まった時刻に、不要なキャッシュなどをゴミ箱へ移動します。",
+  ],
+  [
+    "memoryFree",
+    "quit",
+    "メモリ残量でアプリを停止",
+    "メモリ残量が少なくなったら、背面のアプリを通常終了します。",
+  ],
+  [
+    "memoryDelta",
+    "notify",
+    "メモリ増加量を検知",
+    "短時間でメモリ使用量が増えたときに通知します。",
+  ],
+  [
+    "freeDelta",
+    "trash",
+    "ディスク急減で自動整理",
+    "ディスクの空きが急に減ったら、整理対象をゴミ箱へ移動します。",
+  ],
+  [
+    "storage",
+    "trash",
+    "容量上限でゴミ箱へ移動",
+    "指定した種類の容量が上限を超えたら、古い項目をゴミ箱へ移動します。",
+  ],
+  [
+    "cpu",
+    "throttle",
+    "CPU 高負荷を背面で抑制",
+    "CPU 使用率が高いまま続くとき、背面のプロセスの優先度を下げます。",
+  ],
 ];
 function rulePage(s: Snapshot) {
   const templates = templateDefs
     .map(
-      ([type, name, description]) => `<button class="rule-template" ${attrs("new-trigger", type)}>
+      ([type, action, name, description]) =>
+        `<button class="rule-template" ${attrs("new-trigger", type)} data-rule-action="${action}">
     <span class="symbol ${type}">${icon(triggerIcons[type], 20)}</span><span><b>${name}</b><p>${description}</p></span>${icon("Plus", 16)}
   </button>`,
     )
     .join("");
   const active = s.rules
-    .map(
-      (rule) => `<div class="rule-row">
+    .map((rule) => {
+      const action =
+        rule.action === "notify"
+          ? "履歴に記録" + (s.settings.notify ? "・通知する" : "")
+          : actionSummary(rule);
+      return `<div class="rule-row">
     <span class="symbol ${rule.trigger}">${icon(triggerIcons[rule.trigger], 20)}</span>
     <button ${attrs("edit-rule", rule.id)}><strong>${esc(describeRule(rule))}</strong>
-    <small>${rule.throttle ? "背面での優先度を10分間下げる" : "履歴に記録" + (s.settings.notify ? "・通知する" : "")}　·　${rule.last ? "前回 " + fmtDate(rule.last) : "まだ検出されていません"}</small></button>
+    <small>${esc(action)}　·　${rule.last ? "前回 " + fmtDate(rule.last) : "まだ検出されていません"}</small></button>
     ${glyphButton("edit-rule", "編集", "Settings2", rule.id)}${toggle("toggle-rule", rule.enabled, "ルールを有効にする", rule.id)}
-  </div>`,
-    )
+  </div>`;
+    })
     .join("");
   return `<section class="panel"><div class="panel-title"><h2>マイルール</h2>${chip(s.rules.filter((r) => r.enabled).length + " 件が有効", "green")}</div>
-  ${active || empty("ShieldCheck", "ルールを選んで監視を開始", "設定した条件に当てはまると、実行履歴に記録します。")}
-  <div class="subnote">${icon("Info", 14)}Strata の起動中に監視します。自動でファイルを移動したり、アプリを終了したりすることはありません。</div></section>
+  ${active || empty("ShieldCheck", "ルールを選んで監視を開始", "設定した条件に当てはまると、指定したアクションを実行します。")}
+  <div class="subnote">${icon("Info", 14)}Strata の起動中に監視・実行します。ゴミ箱へ移動した項目は実行履歴から復元できます。</div></section>
   <div class="group-title"><h2>よく使うルール</h2></div><div class="rule-templates">${templates}</div>
   <section class="panel">${monitorSettings(s.settings)}</section>`;
 }

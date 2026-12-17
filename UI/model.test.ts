@@ -26,8 +26,9 @@ import { chartScope } from "./map";
 import { pageRange } from "./diagram";
 import { diskPoints } from "./history";
 import { initialRule } from "./forms";
+import { describeRule } from "./pages";
 import { attrs, badge, esc, ownerIcon } from "./visual";
-import type { DataItem, Point, ProcessRow, ViewState } from "./schema";
+import type { DataItem, Point, ProcessRow, Rule, ViewState } from "./schema";
 
 const base: ViewState = {
   page: "map",
@@ -224,11 +225,124 @@ test("history ignores old and future points and prefers Strata for coincident sa
   expect(result.map((p) => p.swap)).toEqual([10, 4]);
 });
 
-test("a proposed storage rule is based only on the target category and never throttles by default", () => {
+test("a proposed storage rule is based only on the target category and defaults to notify", () => {
   const rule = initialRule("storage", "pnpm", [entry("A", "pnpm", 2 ** 30), entry("B", "npm", 12 * 2 ** 30)]);
   expect(rule.threshold).toBe(1.2);
-  expect(rule.throttle).toBe(false);
-  expect(initialRule("cpu", "A", []).throttle).toBe(false);
+  expect(rule.action).toBe("notify");
+  expect(rule.storageOwner).toBeUndefined();
+  expect(initialRule("cpu", "A", []).action).toBe("notify");
+});
+test("rule defaults cover free space, memory, deltas, CPU and schedules", () => {
+  expect(initialRule("free", "", [])).toMatchObject({ threshold: 30, seconds: 60, action: "notify" });
+  expect(initialRule("memoryFree", "", [])).toMatchObject({ threshold: 2, seconds: 60 });
+  expect(initialRule("pressure", "", [])).toMatchObject({ threshold: 1, seconds: 60 });
+  expect(initialRule("cpu", "", [])).toMatchObject({ threshold: 80, seconds: 60 });
+  expect(initialRule("cpu", "A", [])).toMatchObject({ threshold: 5, seconds: 60 });
+  expect(initialRule("memoryDelta", "", [])).toMatchObject({ threshold: 2, windowMinutes: 15 });
+  expect(initialRule("memoryDelta", "A", [])).toMatchObject({ threshold: 1, windowMinutes: 15 });
+  expect(initialRule("freeDelta", "", [])).toMatchObject({ threshold: 5, windowMinutes: 60 });
+  expect(initialRule("storageDelta", "キャッシュ", [], "A")).toMatchObject({
+    threshold: 1,
+    storageOwner: "A",
+  });
+  expect(initialRule("schedule", "", [])).toMatchObject({
+    threshold: 1,
+    scheduleKind: "daily",
+    scheduleHour: 3,
+    scheduleMinute: 0,
+    intervalMinutes: 60,
+  });
+});
+test("trash actions default to seven-day minimum age and keep explicit actions", () => {
+  const trash = initialRule("schedule", "", [], undefined, "trash");
+  expect(trash.action).toBe("trash");
+  expect(trash.actionMinAgeDays).toBe(7);
+  const quit = initialRule("memoryFree", "", [], undefined, "quit");
+  expect(quit.action).toBe("quit");
+  expect(quit.actionMinAgeDays).toBeUndefined();
+});
+test("rule descriptions show both trigger and action", () => {
+  const base: Rule = {
+    id: "r",
+    trigger: "schedule",
+    target: "",
+    threshold: 1,
+    seconds: 60,
+    enabled: true,
+    action: "trash",
+    scheduleKind: "daily",
+    scheduleHour: 3,
+    scheduleMinute: 0,
+    actionTarget: "キャッシュ",
+  };
+  expect(describeRule(base)).toBe("毎日 03:00 → キャッシュをゴミ箱へ移動");
+  expect(
+    describeRule({
+      ...base,
+      trigger: "memoryFree",
+      threshold: 2,
+      action: "quit",
+      actionTarget: "Simulator",
+      scheduleKind: undefined,
+      scheduleHour: undefined,
+      scheduleMinute: undefined,
+    }),
+  ).toBe("メモリ残量が 2 GiB 以下（60秒） → Simulator を通常終了");
+  expect(
+    describeRule({
+      ...base,
+      trigger: "memoryDelta",
+      target: "Simulator",
+      threshold: 2,
+      windowMinutes: 15,
+      action: "notify",
+      actionTarget: undefined,
+      scheduleKind: undefined,
+      scheduleHour: undefined,
+      scheduleMinute: undefined,
+    }),
+  ).toBe("直近15分で Simulator のメモリ使用量が 2 GiB 以上増加 → 通知して履歴に記録");
+  expect(
+    describeRule({
+      ...base,
+      trigger: "freeDelta",
+      target: "",
+      threshold: 5,
+      windowMinutes: 60,
+      action: "trash",
+      actionTarget: undefined,
+      scheduleKind: undefined,
+      scheduleHour: undefined,
+      scheduleMinute: undefined,
+    }),
+  ).toBe("直近60分で内蔵ディスクの空きが 5 GiB 以上減少 → 整理対象をゴミ箱へ移動");
+  expect(
+    describeRule({
+      ...base,
+      trigger: "storage",
+      target: "キャッシュ",
+      threshold: 12,
+      storageOwner: "A",
+      action: "trash",
+      actionTarget: "キャッシュ",
+      scheduleKind: undefined,
+      scheduleHour: undefined,
+      scheduleMinute: undefined,
+    }),
+  ).toBe("A の キャッシュ が 12 GiB 以上 → キャッシュをゴミ箱へ移動");
+  expect(
+    describeRule({
+      ...base,
+      trigger: "cpu",
+      target: "Simulator",
+      threshold: 80,
+      action: "throttle",
+      actionTarget: undefined,
+      scheduleKind: undefined,
+      scheduleHour: undefined,
+      scheduleMinute: undefined,
+    }),
+  ).toBe("Simulator の CPU 使用率が 80% 以上で 60 秒続いたとき → Simulator を背面で優先度を下げる");
 });
 
 test("labels are text even when they look like markup, URLs or special object keys", () => {

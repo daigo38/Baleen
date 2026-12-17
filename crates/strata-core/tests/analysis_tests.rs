@@ -3,6 +3,7 @@ mod common;
 use common::TempCase;
 use strata_core::platform::WalkStats;
 use strata_core::*;
+use chrono::{Local, TimeZone};
 
 const T: i64 = 1_800_000_000;
 
@@ -296,11 +297,11 @@ fn rule_must_remain_above_threshold_without_gaps_and_only_fires_once_per_episode
         15.0,
         30,
         true,
-        true,
+        RuleAction::Throttle,
     );
     let check = |evaluator: &mut RuleEvaluator, rule: &Rule, elapsed: i64, load: f64| -> Option<String> {
         let sample = live(T + elapsed, Pressure::Normal, GIB, 20 * GIB, load);
-        evaluator.check(rule, Some(&sample), None, T + elapsed)
+        evaluator.check(rule, Some(&sample), None, &[], T + elapsed)
     };
     assert!(rule.valid());
     assert!(check(&mut evaluator, &rule, 0, 32.0).is_none());
@@ -321,9 +322,10 @@ fn rule_must_remain_above_threshold_without_gaps_and_only_fires_once_per_episode
     rule.target = String::new();
     assert!(!rule.valid());
     rule.target = "Browser".to_string();
-    rule.seconds = 2;
+    rule.seconds = 0;
     assert!(!rule.valid());
-    rule.throttle = false;
+    rule.seconds = 30;
+    rule.action = RuleAction::Notify;
     rule.threshold = 101.0;
     assert!(!rule.valid());
 }
@@ -332,12 +334,20 @@ fn rule_must_remain_above_threshold_without_gaps_and_only_fires_once_per_episode
 fn free_pressure_and_storage_rules_use_matching_inputs() {
     let case = TempCase::new();
     let mut evaluator = RuleEvaluator::new();
-    let mut rule = Rule::new(new_uuid(), RuleTrigger::Free, "", 20.0, 10, true, false);
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        10,
+        true,
+        RuleAction::Notify,
+    );
     assert!(evaluator
-        .check(&rule, Some(&default_live(T)), None, T)
+        .check(&rule, Some(&default_live(T)), None, &[], T)
         .is_some());
     assert!(evaluator
-        .check(&rule, Some(&default_live(T + 1)), None, T + 1)
+        .check(&rule, Some(&default_live(T + 1)), None, &[], T + 1)
         .is_none());
     evaluator.reset(&rule.id);
     rule.trigger = RuleTrigger::Pressure;
@@ -346,6 +356,7 @@ fn free_pressure_and_storage_rules_use_matching_inputs() {
             &rule,
             Some(&live(T, Pressure::Warning, GIB, 20 * GIB, 32.0)),
             None,
+            &[],
             T
         )
         .is_none());
@@ -354,6 +365,7 @@ fn free_pressure_and_storage_rules_use_matching_inputs() {
             &rule,
             Some(&live(T + 7, Pressure::Normal, GIB, 20 * GIB, 32.0)),
             None,
+            &[],
             T + 7
         )
         .is_none());
@@ -362,6 +374,7 @@ fn free_pressure_and_storage_rules_use_matching_inputs() {
             &rule,
             Some(&live(T + 10, Pressure::Critical, GIB, 20 * GIB, 32.0)),
             None,
+            &[],
             T + 10
         )
         .is_none());
@@ -370,6 +383,7 @@ fn free_pressure_and_storage_rules_use_matching_inputs() {
             &rule,
             Some(&live(T + 20, Pressure::Warning, GIB, 20 * GIB, 32.0)),
             None,
+            &[],
             T + 20
         )
         .is_some());
@@ -377,20 +391,37 @@ fn free_pressure_and_storage_rules_use_matching_inputs() {
     rule.trigger = RuleTrigger::Storage;
     rule.target = "pnpm".to_string();
     rule.threshold = 2.0;
-    assert!(evaluator.check(&rule, Some(&default_live(T)), None, T).is_none());
     assert!(evaluator
-        .check(&rule, None, Some(&[synthetic_full(&case, "A", GIB, 45, None, Some(Cleanup::Dependencies), None, Kind::PNPM)]), T)
+        .check(&rule, Some(&default_live(T)), None, &[], T)
         .is_none());
     assert!(evaluator
-        .check(&rule, None, Some(&[synthetic(&case, "A")]), T)
+        .check(
+            &rule,
+            None,
+            Some(&[synthetic_full(
+                &case,
+                "A",
+                GIB,
+                45,
+                None,
+                Some(Cleanup::Dependencies),
+                None,
+                Kind::PNPM
+            )]),
+            &[],
+            T
+        )
+        .is_none());
+    assert!(evaluator
+        .check(&rule, None, Some(&[synthetic(&case, "A")]), &[], T)
         .is_some());
     evaluator.reset(&rule.id);
     rule.storage_owner = Some("App".to_string());
     assert!(evaluator
-        .check(&rule, None, Some(&[synthetic(&case, "Other")]), T)
+        .check(&rule, None, Some(&[synthetic(&case, "Other")]), &[], T)
         .is_none());
     assert!(evaluator
-        .check(&rule, None, Some(&[synthetic(&case, "App")]), T)
+        .check(&rule, None, Some(&[synthetic(&case, "App")]), &[], T)
         .is_some());
     assert!(rule.title().contains("App の pnpm"));
     rule.target = "unknown".to_string();
@@ -604,4 +635,646 @@ fn history_window_and_foreground_counts() {
     assert_eq!(usage.counts().get("Editor").copied(), Some(2));
     assert!(usage.last.get("Maps").is_none());
     assert_eq!(usage.last.get("Editor").copied(), Some(T));
+}
+
+
+#[test]
+fn memory_free_requires_sustained_shortage_and_resets() {
+    let mut evaluator = RuleEvaluator::new();
+    let rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryFree,
+        "",
+        5.0,
+        10,
+        true,
+        RuleAction::Notify,
+    );
+    assert!(rule.valid());
+    let low = |at: i64, used: u64| {
+        let mut sample = live(at, Pressure::Normal, GIB, 20 * GIB, 32.0);
+        sample.used = used;
+        sample
+    };
+    let shortage = low(T, 20 * GIB);
+    assert!(evaluator.check(&rule, Some(&shortage), None, &[], T).is_none());
+    assert!(evaluator
+        .check(&rule, Some(&shortage), None, &[], T + 5)
+        .is_none());
+    assert!(evaluator
+        .check(&rule, Some(&shortage), None, &[], T + 10)
+        .is_some());
+    assert!(evaluator
+        .check(&rule, Some(&shortage), None, &[], T + 15)
+        .is_none());
+    let recovered = low(T + 16, 10 * GIB);
+    assert!(evaluator
+        .check(&rule, Some(&recovered), None, &[], T + 16)
+        .is_none());
+    let shortage_again = low(T + 20, 21 * GIB);
+    assert!(evaluator
+        .check(&rule, Some(&shortage_again), None, &[], T + 20)
+        .is_none());
+    assert!(evaluator
+        .check(&rule, Some(&shortage_again), None, &[], T + 30)
+        .is_some());
+}
+
+#[test]
+fn memory_delta_uses_history_for_whole_machine_and_per_app() {
+    let mut before = live(T, Pressure::Normal, GIB, 20 * GIB, 32.0);
+    before.used = 10 * GIB;
+    let after_at = T + 1200;
+    let mut after = live(after_at, Pressure::Normal, GIB, 20 * GIB, 32.0);
+    after.used = 12 * GIB;
+    let points = vec![SamplePoint::from_live(&before)];
+
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryDelta,
+        "",
+        1.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    rule.window_minutes = Some(20);
+    assert!(rule.valid());
+    let mut evaluator = RuleEvaluator::new();
+    assert!(evaluator
+        .check(&rule, Some(&after), None, &points, after_at)
+        .is_some());
+
+    let mut small = after.clone();
+    small.used = 10 * GIB + 512 * MIB;
+    let mut quiet = RuleEvaluator::new();
+    assert!(quiet
+        .check(&rule, Some(&small), None, &points, after_at)
+        .is_none());
+
+    let mut before_app = live(T, Pressure::Normal, GIB, 20 * GIB, 32.0);
+    before_app.rows[0].memory = GIB;
+    let app_points = vec![SamplePoint::from_live(&before_app)];
+    let mut after_app = live(after_at, Pressure::Normal, GIB, 20 * GIB, 32.0);
+    after_app.rows[0].memory = 3 * GIB;
+    let mut app_rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryDelta,
+        "Browser",
+        1.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    app_rule.window_minutes = Some(20);
+    assert!(app_rule.valid());
+    let mut app_evaluator = RuleEvaluator::new();
+    assert!(app_evaluator
+        .check(&app_rule, Some(&after_app), None, &app_points, after_at)
+        .is_some());
+}
+
+#[test]
+fn free_delta_detects_disk_free_drop_over_window() {
+    let before = live(T, Pressure::Normal, GIB, 20 * GIB, 32.0);
+    let points = vec![SamplePoint::from_live(&before)];
+    let after_at = T + 3600;
+    let after = live(after_at, Pressure::Normal, GIB, 17 * GIB, 32.0);
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::FreeDelta,
+        "",
+        2.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    rule.window_minutes = Some(60);
+    assert!(rule.valid());
+    let mut evaluator = RuleEvaluator::new();
+    assert!(evaluator
+        .check(&rule, Some(&after), None, &points, after_at)
+        .is_some());
+
+    let small = live(after_at, Pressure::Normal, GIB, 20 * GIB - 512 * MIB, 32.0);
+    let mut quiet = RuleEvaluator::new();
+    assert!(quiet
+        .check(&rule, Some(&small), None, &points, after_at)
+        .is_none());
+}
+
+#[test]
+fn storage_delta_sums_positive_item_deltas() {
+    let case = TempCase::new();
+    let mut first = synthetic(&case, "A");
+    first.delta = Some(GIB as i64);
+    let mut second = synthetic(&case, "B");
+    second.delta = Some(GIB as i64);
+    let mut shrink = synthetic(&case, "C");
+    shrink.delta = Some(-(5 * GIB as i64));
+    let items = vec![first, second, shrink];
+    let rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::StorageDelta,
+        "pnpm",
+        2.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    assert!(rule.valid());
+    let mut evaluator = RuleEvaluator::new();
+    assert!(evaluator
+        .check(&rule, None, Some(&items), &[], T)
+        .is_some());
+
+    let mut higher = rule.clone();
+    higher.threshold = 3.0;
+    let mut quiet = RuleEvaluator::new();
+    assert!(quiet
+        .check(&higher, None, Some(&items), &[], T)
+        .is_none());
+}
+
+#[test]
+fn schedule_rules_fire_daily_and_interval() {
+    let scheduled = Local
+        .with_ymd_and_hms(2026, 1, 15, 9, 30, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    let mut daily = Rule::new(
+        new_uuid(),
+        RuleTrigger::Schedule,
+        "",
+        0.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    daily.schedule_kind = Some(ScheduleKind::Daily);
+    daily.schedule_hour = Some(9);
+    daily.schedule_minute = Some(30);
+    assert!(daily.valid());
+    assert_eq!(initial_last_for_schedule(&daily, scheduled - 1), None);
+    assert_eq!(
+        initial_last_for_schedule(&daily, scheduled),
+        Some(scheduled)
+    );
+    let mut evaluator = RuleEvaluator::new();
+    assert!(evaluator
+        .check(&daily, None, None, &[], scheduled - 1)
+        .is_none());
+    let first = evaluator
+        .check(&daily, None, None, &[], scheduled)
+        .unwrap();
+    assert!(first.contains("09:30"));
+    assert!(evaluator
+        .check(&daily, None, None, &[], scheduled + 30)
+        .is_none());
+    let mut fired = daily.clone();
+    fired.last = Some(scheduled);
+    assert!(evaluator
+        .check(&fired, None, None, &[], scheduled + 30)
+        .is_none());
+    let next = Local
+        .with_ymd_and_hms(2026, 1, 16, 9, 30, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    assert!(evaluator
+        .check(&fired, None, None, &[], next)
+        .is_some());
+
+    let late = initial_last_for_schedule(&daily, scheduled + 60);
+    assert_eq!(late, Some(scheduled + 60));
+    let mut skipped = daily.clone();
+    skipped.last = late;
+    let mut late_evaluator = RuleEvaluator::new();
+    assert!(late_evaluator
+        .check(&skipped, None, None, &[], scheduled + 120)
+        .is_none());
+    assert!(late_evaluator
+        .check(&skipped, None, None, &[], next)
+        .is_some());
+
+    daily.schedule_hour = Some(24);
+    assert!(!daily.valid());
+    daily.schedule_hour = Some(9);
+    daily.schedule_minute = Some(60);
+    assert!(!daily.valid());
+    daily.schedule_minute = Some(30);
+    daily.schedule_kind = None;
+    assert!(!daily.valid());
+
+    let mut interval = Rule::new(
+        new_uuid(),
+        RuleTrigger::Schedule,
+        "",
+        0.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    interval.schedule_kind = Some(ScheduleKind::Interval);
+    interval.interval_minutes = Some(10);
+    assert!(interval.valid());
+    assert_eq!(initial_last_for_schedule(&interval, T), Some(T));
+    let mut interval_evaluator = RuleEvaluator::new();
+    assert!(interval_evaluator
+        .check(&interval, None, None, &[], T)
+        .is_none());
+    assert!(interval_evaluator
+        .check(&interval, None, None, &[], T + 599)
+        .is_none());
+    assert!(interval_evaluator
+        .check(&interval, None, None, &[], T + 600)
+        .is_some());
+    assert!(interval_evaluator
+        .check(&interval, None, None, &[], T + 601)
+        .is_none());
+    let mut with_last = interval.clone();
+    with_last.last = Some(T + 600);
+    let mut last_evaluator = RuleEvaluator::new();
+    assert!(last_evaluator
+        .check(&with_last, None, None, &[], T + 1199)
+        .is_none());
+    assert!(last_evaluator
+        .check(&with_last, None, None, &[], T + 1200)
+        .is_some());
+    interval.interval_minutes = Some(0);
+    assert!(!interval.valid());
+    interval.interval_minutes = Some(10081);
+    assert!(!interval.valid());
+}
+
+#[test]
+fn rule_actions_validate_resolve_targets_and_match_rows_and_items() {
+    assert_eq!(RuleAction::default(), RuleAction::Notify);
+
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryDelta,
+        "",
+        1.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    rule.window_minutes = Some(30);
+    assert!(rule.valid());
+    rule.action = RuleAction::Throttle;
+    assert!(!rule.valid());
+    assert_eq!(rule.effective_process_target(), None);
+    rule.action_target = Some("Worker".to_string());
+    assert!(rule.valid());
+    assert_eq!(rule.effective_process_target(), Some(("Worker", None)));
+    rule.action_owner_id = Some("0123456789abcdef0123".to_string());
+    assert!(rule.valid());
+    assert_eq!(
+        rule.effective_process_target(),
+        Some(("Worker", Some("0123456789abcdef0123")))
+    );
+    rule.action_target = None;
+    rule.action_owner_id = None;
+    rule.target = "Browser".to_string();
+    assert_eq!(
+        rule.effective_process_target(),
+        Some(("Browser", None))
+    );
+    rule.action = RuleAction::Quit;
+    assert!(rule.valid());
+    rule.trigger = RuleTrigger::Free;
+    rule.target = "Browser".to_string();
+    assert!(!rule.valid());
+    rule.action_target = Some("Browser".to_string());
+    assert!(rule.valid());
+    rule.action_target = None;
+    rule.trigger = RuleTrigger::Cpu;
+    rule.target = "Browser".to_string();
+    rule.threshold = 4.0;
+    rule.seconds = 60;
+    rule.action = RuleAction::Quit;
+    assert!(rule.valid());
+    let title = rule.title();
+    assert!(title.contains("Browser"));
+    assert!(title.contains('→'));
+    assert!(title.contains("終了"));
+    rule.action = RuleAction::Notify;
+    assert!(!rule.title().contains('→'));
+
+    let mut trash = Rule::new(
+        new_uuid(),
+        RuleTrigger::Storage,
+        "",
+        2.0,
+        1,
+        true,
+        RuleAction::Trash,
+    );
+    assert!(trash.valid());
+    trash.action_target = Some("unknown".to_string());
+    assert!(!trash.valid());
+    trash.action_target = Some("pnpm".to_string());
+    assert!(trash.valid());
+    trash.action_min_age_days = Some(3651);
+    assert!(!trash.valid());
+    trash.action_min_age_days = Some(-1);
+    assert!(!trash.valid());
+    trash.action_min_age_days = Some(3650);
+    assert!(trash.valid());
+
+    let mut row = live(T, Pressure::Normal, GIB, 20 * GIB, 32.0)
+        .rows
+        .remove(0);
+    row.owner = "Worker".to_string();
+    let classification =
+        Classification::resource_high(Entity::Application, "one", "test");
+    row.classification = Some(classification.clone());
+    let mut process_rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Throttle,
+    );
+    process_rule.action_target = Some("Worker".to_string());
+    assert!(process_rule.matches_action_row(&row));
+    let mut other = row.clone();
+    other.owner = "Other".to_string();
+    assert!(!process_rule.matches_action_row(&other));
+    process_rule.action_target = Some("Other".to_string());
+    assert!(process_rule.matches_action_row(&other));
+    process_rule.action_target = Some("Worker".to_string());
+    process_rule.action_owner_id = Some(classification.id.clone());
+    assert!(process_rule.matches_action_row(&row));
+    assert!(process_rule.matches_action_row(&other));
+    let notify = Rule::new(
+        new_uuid(),
+        RuleTrigger::Cpu,
+        "Worker",
+        4.0,
+        60,
+        true,
+        RuleAction::Notify,
+    );
+    assert!(!notify.matches_action_row(&row));
+
+    let case = TempCase::new();
+    let app = synthetic(&case, "App");
+    let mut item_rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Trash,
+    );
+    item_rule.action_owner = Some("App".to_string());
+    item_rule.action_target = Some("pnpm".to_string());
+    item_rule.action_min_age_days = Some(30);
+    assert!(item_rule.matches_action_item(&app, T));
+    item_rule.action_min_age_days = Some(60);
+    assert!(!item_rule.matches_action_item(&app, T));
+    item_rule.action_min_age_days = Some(30);
+    item_rule.action_target = Some("キャッシュ".to_string());
+    assert!(!item_rule.matches_action_item(&app, T));
+    item_rule.action_target = Some("pnpm".to_string());
+    item_rule.action_owner = Some("Other".to_string());
+    assert!(!item_rule.matches_action_item(&app, T));
+    item_rule.action_owner = Some("App".to_string());
+    let no_cleanup =
+        synthetic_full(&case, "App", 2 * GIB, 45, None, None, None, Kind::PNPM);
+    assert!(!item_rule.matches_action_item(&no_cleanup, T));
+    let mut partial = app.clone();
+    partial.partial = true;
+    assert!(!item_rule.matches_action_item(&partial, T));
+    let mut protected = app.clone();
+    protected.path = format!("{}/state/item", LocalStore::user_root());
+    assert!(!item_rule.matches_action_item(&protected, T));
+
+    let mut classified = app.clone();
+    classified.owner = "Display".to_string();
+    let project =
+        Classification::resource_high(Entity::Project, "/tmp/app", "test");
+    classified.classification = Some(project.clone());
+    let mut by_id = item_rule.clone();
+    by_id.action_owner = Some("Different".to_string());
+    by_id.action_owner_id = Some(project.id.clone());
+    assert!(by_id.matches_action_item(&classified, T));
+
+    let mut inherited = Rule::new(
+        new_uuid(),
+        RuleTrigger::Storage,
+        "pnpm",
+        1.0,
+        1,
+        true,
+        RuleAction::Trash,
+    );
+    inherited.storage_owner = Some("App".to_string());
+    assert!(inherited.matches_action_item(&app, T));
+    assert!(!inherited.matches_action_item(&synthetic(&case, "Other"), T));
+
+    let mut notify_item = item_rule.clone();
+    notify_item.action = RuleAction::Notify;
+    assert!(!notify_item.matches_action_item(&app, T));
+
+    let mut scan = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    assert!(!scan.needs_storage_scan());
+    scan.action = RuleAction::Trash;
+    assert!(scan.needs_storage_scan());
+    scan.enabled = false;
+    assert!(!scan.needs_storage_scan());
+    scan.enabled = true;
+    scan.action = RuleAction::Notify;
+    scan.trigger = RuleTrigger::Storage;
+    assert!(scan.needs_storage_scan());
+    scan.trigger = RuleTrigger::StorageDelta;
+    assert!(scan.needs_storage_scan());
+}
+
+#[test]
+fn bind_supports_new_triggers_and_actions_without_requiring_running_targets() {
+    let case = TempCase::new();
+    let mut item = synthetic(&case, "App");
+    let item_class =
+        Classification::resource_high(Entity::Project, "/tmp/app", "test");
+    item.classification = Some(item_class.clone());
+    let mut row = live(T, Pressure::Normal, GIB, 20 * GIB, 32.0)
+        .rows
+        .remove(0);
+    row.owner = "App".to_string();
+    let row_class =
+        Classification::resource_high(Entity::Application, "app", "test");
+    row.classification = Some(row_class.clone());
+
+    let mut cpu = Rule::new(
+        new_uuid(),
+        RuleTrigger::Cpu,
+        "App",
+        4.0,
+        60,
+        true,
+        RuleAction::Throttle,
+    );
+    cpu.action_target = Some("App".to_string());
+    cpu.bind(None, &[], &[row.clone()]).unwrap();
+    assert_eq!(cpu.owner_id, Some(row_class.id.clone()));
+    assert_eq!(cpu.action_owner_id, Some(row_class.id.clone()));
+    assert!(cpu.valid());
+
+    let mut trash = Rule::new(
+        new_uuid(),
+        RuleTrigger::Free,
+        "",
+        20.0,
+        1,
+        true,
+        RuleAction::Trash,
+    );
+    trash.action_owner = Some("App".to_string());
+    trash.bind(None, &[item.clone()], &[]).unwrap();
+    assert_eq!(trash.action_owner_id, Some(item_class.id.clone()));
+
+    let mut missing = Rule::new(
+        new_uuid(),
+        RuleTrigger::Cpu,
+        "Missing",
+        4.0,
+        60,
+        true,
+        RuleAction::Quit,
+    );
+    missing.action_target = Some("MissingAction".to_string());
+    missing.bind(None, &[], &[]).unwrap();
+    assert_eq!(missing.owner_id, None);
+    assert_eq!(missing.action_owner_id, None);
+
+    let mut previous = missing.clone();
+    previous.owner_id = Some("0123456789abcdef0123".to_string());
+    previous.action_owner_id = Some("ffffffffffffffffffff".to_string());
+    let mut updated = previous.clone();
+    updated.bind(Some(&previous), &[], &[]).unwrap();
+    assert_eq!(updated.owner_id, previous.owner_id);
+    assert_eq!(updated.action_owner_id, previous.action_owner_id);
+
+    let mut row2 = row.clone();
+    row2.classification =
+        Some(Classification::resource_high(Entity::Application, "other", "test"));
+    let mut ambiguous = Rule::new(
+        new_uuid(),
+        RuleTrigger::Cpu,
+        "App",
+        4.0,
+        60,
+        true,
+        RuleAction::Notify,
+    );
+    let error = ambiguous
+        .bind(None, &[], &[row.clone(), row2])
+        .unwrap_err();
+    assert!(error.message.contains("一意"));
+
+    let mut storage = Rule::new(
+        new_uuid(),
+        RuleTrigger::StorageDelta,
+        "pnpm",
+        1.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    storage.storage_owner = Some("App".to_string());
+    storage.bind(None, &[item.clone()], &[]).unwrap();
+    assert_eq!(storage.owner_id, Some(item_class.id.clone()));
+
+    let mut memory = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryDelta,
+        "App",
+        1.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    memory.window_minutes = Some(30);
+    memory.bind(None, &[], &[row.clone()]).unwrap();
+    assert_eq!(memory.owner_id, Some(row_class.id.clone()));
+}
+
+#[test]
+fn rule_action_json_round_trip_and_legacy_defaults() {
+    let mut rule = Rule::new(
+        new_uuid(),
+        RuleTrigger::MemoryDelta,
+        "Browser",
+        2.5,
+        30,
+        true,
+        RuleAction::Trash,
+    );
+    rule.window_minutes = Some(45);
+    rule.action_target = Some("pnpm".to_string());
+    rule.action_owner = Some("App".to_string());
+    rule.action_owner_id = Some("0123456789abcdef0123".to_string());
+    rule.action_min_age_days = Some(10);
+    rule.last = Some(T);
+    let value = serde_json::to_value(&rule).unwrap();
+    assert_eq!(value["action"], "trash");
+    assert_eq!(value["windowMinutes"], 45);
+    assert_eq!(value["actionTarget"], "pnpm");
+    assert_eq!(value["actionOwner"], "App");
+    assert_eq!(value["actionOwnerID"], "0123456789abcdef0123");
+    assert_eq!(value["actionMinAgeDays"], 10);
+    assert!(value.get("scheduleKind").is_none());
+    let back: Rule = serde_json::from_value(value).unwrap();
+    assert_eq!(back, rule);
+
+    let legacy = serde_json::json!({
+        "id": new_uuid(),
+        "trigger": "cpu",
+        "target": "Browser",
+        "threshold": 15.0,
+        "seconds": 30,
+        "enabled": true,
+        "last": T,
+    });
+    let decoded: Rule = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.action, RuleAction::Notify);
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    assert_eq!(encoded["action"], "notify");
+    assert!(encoded.get("windowMinutes").is_none());
+    assert!(encoded.get("scheduleKind").is_none());
+
+    let mut daily = Rule::new(
+        new_uuid(),
+        RuleTrigger::Schedule,
+        "",
+        0.0,
+        1,
+        true,
+        RuleAction::Notify,
+    );
+    daily.schedule_kind = Some(ScheduleKind::Daily);
+    daily.schedule_hour = Some(7);
+    daily.schedule_minute = Some(5);
+    daily.interval_minutes = None;
+    let encoded = serde_json::to_value(&daily).unwrap();
+    assert_eq!(encoded["trigger"], "schedule");
+    assert_eq!(encoded["scheduleKind"], "daily");
+    assert_eq!(encoded["scheduleHour"], 7);
+    assert_eq!(encoded["scheduleMinute"], 5);
+    assert_eq!(encoded["action"], "notify");
 }
