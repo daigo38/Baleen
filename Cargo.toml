@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/strata-platform", "crates/strata-core", "crates/strata-cli", "crates/strata-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ahash = { version = "0.8", features = ["serde"] }
+sha2 = "0.10"
+rayon = "1.10"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+plist = "1"
+base64 = "0.22"
+core-foundation = "0.10"
+objc2 = "0.6"
+windows-sys = "0.59"
+tao = "0.38"
+wry = "0.58"
+tray-icon = "0.28"
+muda = "0.22"
+rfd = "0.18"
+arboard = "3.7"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

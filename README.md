@@ -1,6 +1,6 @@
 # Strata
 
-macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU をまとめて調べられます。Finder の「アプリケーション」から **Strata** を開いてください。
+macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU をまとめて調べられます。Finder の「アプリケーション」から **Strata** を開いてください。Windows 向けには Rust のソースからビルドして使います。
 
 ## 使い方
 
@@ -102,20 +102,22 @@ strata live --group-by workspace,role --all
 
 設定、計測結果、日次の容量スナップショット（最大90日）、復元情報、履歴はユーザーごとの `~/Library/Application Support/Strata/state/` に保存します。復元が必要な間は残してください。ソースからインストールした場合の動作ログはプロジェクト内の `logs/`、アプリ単体を別の Mac で使う場合は `~/Library/Application Support/Strata/logs/` に保存します。アプリの識別情報、ファイル名、サイズ、日時などを使います。個人のファイルの本文、プロセスの起動引数や環境変数は収集しません。
 
-ビルドには macOS 14 以降、Xcode の Swift ツールチェーンと Bun を使います。アプリの実行時に Bun やローカルサーバーは不要です。
+ビルドには macOS 14 以降、Rust ツールチェーン（cargo）と Bun を使います。アプリの実行時に Bun やローカルサーバーは不要です。
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run test
 bun run build
-swift test -j 2
+cargo test --workspace
 scripts/package.sh
 .build/Strata.app/Contents/MacOS/Strata --self-test
 ```
 
-Swift のテストでは、一時フォルダに作った別のホーム構成と、自分で起動したテストプロセスを使います。ゴミ箱への移動、復元、完全削除にはテスト用ファイルだけを使います。
+Rust のテストでは、一時フォルダに作った別のホーム構成と、自分で起動したテストプロセスを使います。ゴミ箱への移動、復元、完全削除にはテスト用ファイルだけを使います。
 
-`scripts/package.sh` は Apple シリコンと Intel の両方を含む `.build/Strata.app` を作成します。アプリ本体と内蔵 CLI はローカル署名済みです。Apple の公証は受けていないため、ほかの Mac への転送方法によっては起動時に制限がかかります。初回の `scripts/package.sh --install` は `/Applications/Strata.app` と `~/.local/bin/strata` を作成します。アプリ本体だけをコピーした場合も、`Strata.app/Contents/MacOS/strata-cli` を直接実行できます。
+`scripts/package.sh` は `.build/Strata.app` を作成します。`rustup target add x86_64-apple-darwin` で Intel 向けターゲットを追加している場合は Apple シリコンと Intel の両方を含むユニバーサルバイナリを作成し、追加していない場合は実行中のアーキテクチャ向けにビルドします。アプリ本体と内蔵 CLI はローカル署名済みです。Apple の公証は受けていないため、ほかの Mac への転送方法によっては起動時に制限がかかります。初回の `scripts/package.sh --install` は `/Applications/Strata.app` と `~/.local/bin/strata` を作成します。アプリ本体だけをコピーした場合も、`Strata.app/Contents/MacOS/strata-cli` を直接実行できます。
+
+Windows では WebView2 Runtime を導入したうえで、Windows 上で `cargo build --release` を実行してビルドします。macOS からは `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc` で Windows 向けのコンパイルを確認できます。`scripts/package.sh` と `--install`／`--update` は macOS 用です。
 
 この方法でインストールしたアプリの更新には、Strata を終了して `scripts/package.sh --update` を使います。既存のアプリを `.build/Strata-previous.zip` に退避します。旧版のプロジェクト内の `state/` は新しい保存先がない場合だけコピーし、元のデータは残します。別の Mac に過去の設定や履歴を持ち込む必要はありません。

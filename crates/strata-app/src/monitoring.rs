@@ -1,0 +1,686 @@
+use crate::app::{App, UserEvent};
+use serde_json::{Map, Value};
+use std::time::{Duration, Instant};
+use strata_core::{
+    auto_scan_trigger, epoch, leaf, Activity, CapacityHistory, Failure, FileIdentity, Limit,
+    LiveSample, LocalStore, ProcessPolicy, Rule, RuleTrigger, RuntimeIndex, SamplePoint,
+    ScanProgress, ScanResult, StorageItem, StorageScanner,
+};
+
+impl App {
+    pub(crate) fn tick(&mut self) {
+        let instant = Instant::now();
+        if self.testing {
+            if instant.duration_since(self.self_test_started) >= Duration::from_secs(60) {
+                println!("Timeout waiting for Strata");
+                self.exit_code = Some(6);
+                return;
+            }
+            if self.ready && self.loaded && self.failed_to_load {
+                println!("State could not be loaded");
+                self.exit_code = Some(2);
+                return;
+            }
+            self.maybe_self_test_check(instant);
+        }
+        if !self.clock_started {
+            return;
+        }
+        let t = epoch();
+        if t / 86400 != self.last_day {
+            if !self.testing {
+                self.store.rotate();
+                self.usage.trim(t);
+            }
+            self.last_day = t / 86400;
+        }
+        let visible = self.visible();
+        let monitoring = self.settings.menu
+            || self.rules.iter().any(|rule| rule.enabled)
+            || !self.limits.is_empty();
+        if !visible && !monitoring && (self.testing || self.failed_to_load) {
+            self.last_visible = false;
+            return;
+        }
+        let appeared = visible && !self.last_visible;
+        let rate: i64 = if visible {
+            3
+        } else if monitoring {
+            10
+        } else {
+            30
+        };
+        if !self.reading
+            && (t - self.last_measure >= rate || t < self.last_measure || appeared)
+        {
+            self.sample();
+        }
+        if appeared {
+            self.refresh(true, false, false);
+        }
+        self.last_visible = visible;
+        if self.testing || self.failed_to_load {
+            return;
+        }
+        if t - self.last_cache_check >= 5
+            && self.scanner.is_none()
+            && !self.acting
+            && !self.checking_cache
+            && !self.reviewing
+        {
+            self.last_cache_check = t;
+            if let Some(version) = self.store.scan_version() {
+                if self.scan_version != Some(version) {
+                    self.reload_cache(version);
+                }
+            }
+        }
+        if self.settings.guard_history && t - self.last_guard >= 300 {
+            self.last_guard = t;
+            let proxy = self.proxy.clone();
+            let now = epoch();
+            std::thread::spawn(move || {
+                let historic = SamplePoint::guard_history(None, now);
+                let _ = proxy.send_event(UserEvent::GuardHistory(historic));
+            });
+        }
+        if !self.acting && self.scanner.is_none() {
+            let has_storage_rule = self
+                .rules
+                .iter()
+                .any(|rule| rule.enabled && rule.trigger == RuleTrigger::Storage);
+            let trigger = auto_scan_trigger(
+                t,
+                self.scan.as_ref().map(|scan| scan.at),
+                self.last_scan_request,
+                has_storage_rule,
+                self.settings.interval,
+            );
+            if trigger.is_some() {
+                self.start_scan();
+            }
+        }
+        self.check_foreground();
+    }
+
+    fn maybe_self_test_check(&mut self, now: Instant) {
+        if self.failed_to_load || !self.ready || !self.loaded || self.self_test_checking {
+            return;
+        }
+        let Some(live_at) = self.self_test_live_at else {
+            return;
+        };
+        if now.duration_since(live_at) < Duration::from_millis(1000) {
+            return;
+        }
+        if let Some(last) = self.self_test_attempted_at {
+            if now.duration_since(last) < Duration::from_millis(800) {
+                return;
+            }
+        }
+        let has_scan = self
+            .scan
+            .as_ref()
+            .map(|scan| !scan.items.is_empty())
+            .unwrap_or(false);
+        let script = format!(
+            r#"(() => {{
+  const count = selector => document.querySelectorAll(selector).length
+  if (count('.metric') !== 3 || count('.brand') !== 1 || !document.styleSheets.length) return false
+  if ({has_scan} && count('.node') < 2) return false
+  document.querySelector('[data-action="metric"][data-value="memory"]').click()
+  if (!count('.plot') || !count('.node')) return false
+  document.querySelector('[data-action="page"][data-value="plan"]').click()
+  if (count('[role="tab"]') !== 3 || !count('#plan-content.memory')) return false
+  for (const metric of ['cpu', 'storage']) {{
+    document.getElementById('plan-tab-' + metric).click()
+    if (!count('#plan-content.' + metric)) return false
+  }}
+  document.querySelector('[data-action="page"][data-value="rules"]').click()
+  return count('.rule-template') === 4
+}})()"#
+        );
+        self.self_test_checking = true;
+        self.self_test_attempted_at = Some(now);
+        let proxy = self.proxy.clone();
+        let Some(webview) = &self.webview else {
+            self.self_test_checking = false;
+            return;
+        };
+        if webview
+            .evaluate_script_with_callback(&script, move |result| {
+                let _ = proxy.send_event(UserEvent::SelfTestResult(result));
+            })
+            .is_err()
+        {
+            self.self_test_checking = false;
+        }
+    }
+
+    pub(crate) fn handle_self_test_result(&mut self, result: &str) {
+        self.self_test_checking = false;
+        if result == "true" {
+            println!("Strata UI, resources, live metrics, plans and rules OK");
+            self.exit_code = Some(0);
+            return;
+        }
+        if result == "false"
+            && self
+                .self_test_live_at
+                .map(|at| at.elapsed() < Duration::from_secs(3))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        println!("Strata controls unavailable: {result}");
+        self.exit_code = Some(5);
+    }
+
+    pub(crate) fn check_foreground(&mut self) {
+        let Some(app) = strata_platform::frontmost_app() else {
+            return;
+        };
+        if app.pid == std::process::id() as i32 {
+            self.last_foreground_pid = Some(app.pid);
+            return;
+        }
+        if self.last_foreground_pid == Some(app.pid) {
+            return;
+        }
+        self.last_foreground_pid = Some(app.pid);
+        if app.activation_policy != 0 || app.terminated {
+            return;
+        }
+        let base = if let Some(path) = &app.path {
+            let name = leaf(path);
+            if let Some(stem) = name.strip_suffix(".app") {
+                stem.to_string()
+            } else if app.name.is_empty() {
+                name
+            } else {
+                app.name.clone()
+            }
+        } else {
+            app.name.clone()
+        };
+        if base.is_empty() {
+            return;
+        }
+        let name = self
+            .live
+            .as_ref()
+            .and_then(|live| live.rows.iter().find(|row| row.pid == app.pid))
+            .map(|row| row.owner.clone())
+            .unwrap_or(base);
+        self.usage.activate(&name, epoch());
+        let usage = self.usage.clone();
+        self.save(&usage, "usage");
+        if self
+            .limits
+            .iter()
+            .any(|limit| limit.rule.is_some() && limit.owner == name)
+        {
+            self.clear_expired(false, None);
+        }
+    }
+
+    pub(crate) fn sample(&mut self) {
+        if self.reading {
+            return;
+        }
+        self.reading = true;
+        self.last_measure = epoch();
+        let index = self.runtime_index.clone();
+        if self.probe_tx.send(index).is_err() {
+            self.reading = false;
+        }
+    }
+
+    pub(crate) fn accept(&mut self, mut data: LiveSample) {
+        self.reading = false;
+        data.identify_apps(&self.limits);
+        let first = self.live.is_none();
+        let old_cpu_none = self
+            .live
+            .as_ref()
+            .map(|live| live.cpu.is_none())
+            .unwrap_or(true);
+        let readings_changed = (old_cpu_none != data.cpu.is_none())
+            || self.live.as_ref().map(|live| live.pressure) != Some(data.pressure);
+        let at = data.at;
+        self.live = Some(data.clone());
+        if first {
+            self.load_icons();
+            self.self_test_live_at = Some(Instant::now());
+        }
+        if self.visible() {
+            self.emit("sample", data.clone());
+        }
+        if self.request.is_some() {
+            self.show_request();
+        }
+        if !self.testing && !self.failed_to_load {
+            self.update_status_tray(&data);
+            let last_point = self.points.last().map(|point| point.at).unwrap_or(0);
+            if data.cpu.is_some() && at - last_point >= 60 {
+                self.points.retain(|point| point.at > at - 86400);
+                let mut point = SamplePoint::from_live(&data);
+                if let Some(front) = strata_platform::frontmost_app() {
+                    if let Some(row) = data.rows.iter().find(|row| row.pid == front.pid) {
+                        point.front = Some(row.owner.clone());
+                    }
+                }
+                self.points.push(point);
+                let points = self.points.clone();
+                self.save(&points, "samples");
+                if self.visible() {
+                    self.refresh(false, true, false);
+                }
+            }
+            self.handle_rules(Some(&data), None);
+            self.clear_expired(false, None);
+        }
+        if self.visible()
+            && (first || (readings_changed && at > self.last_refresh) || at - self.last_refresh > 30)
+        {
+            self.refresh(false, false, first);
+        }
+    }
+
+    pub(crate) fn reload_cache(&mut self, version: FileIdentity) {
+        self.checking_cache = true;
+        let store = LocalStore::new(self.store.root.clone());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result: Result<(Option<ScanResult>, CapacityHistory), Failure> = (|| {
+                let saved: Option<ScanResult> = store.read("scan")?;
+                let capacity = match &saved {
+                    Some(scan) => store.record_capacity(scan)?,
+                    None => CapacityHistory::default(),
+                };
+                Ok((saved, capacity))
+            })();
+            match result {
+                Ok((saved, capacity)) => {
+                    let _ = proxy.send_event(UserEvent::CacheReloaded {
+                        version,
+                        saved,
+                        capacity,
+                    });
+                }
+                Err(error) => {
+                    let _ = proxy.send_event(UserEvent::CacheFailed {
+                        version,
+                        message: error.message,
+                    });
+                }
+            }
+        });
+    }
+
+    pub(crate) fn handle_cache_reloaded(
+        &mut self,
+        version: FileIdentity,
+        saved: Option<ScanResult>,
+        capacity: CapacityHistory,
+    ) {
+        self.checking_cache = false;
+        if self.acting
+            || self.reviewing
+            || self.scanner.is_some()
+            || self.store.scan_version() != Some(version)
+        {
+            return;
+        }
+        let Some(saved) = saved else {
+            return;
+        };
+        self.scan = Some(saved);
+        self.scan_version = Some(version);
+        self.runtime_index = RuntimeIndex::new(self.scan.as_ref());
+        self.capacity = capacity;
+        self.reviewed.clear();
+        self.load_icons();
+        if self.visible() {
+            if let Some(scan) = self.scan.clone() {
+                self.emit("scan", scan);
+            }
+        }
+        if let Some(scan) = self.scan.clone() {
+            self.handle_rules(None, Some(&scan.items));
+        }
+        if self.visible() {
+            self.refresh(false, false, true);
+        }
+    }
+
+    pub(crate) fn start_scan(&mut self) {
+        if self.testing || self.failed_to_load || self.acting || self.scanner.is_some() {
+            return;
+        }
+        let mut worker = StorageScanner::new();
+        let token = worker.cancel_token();
+        self.scanner = Some(token);
+        self.last_scan_request = epoch();
+        let config = self.settings.clone();
+        let include_defaults = self.include_default_roots;
+        self.reviewed.clear();
+        self.store.log("Scan started", "info", Map::new());
+        let store = LocalStore::new(self.store.root.clone());
+        let proxy = self.proxy.clone();
+        let progress_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result: Result<(ScanResult, CapacityHistory, Option<FileIdentity>), Failure> = (|| {
+                let lease = store.acquire_scan()?;
+                let old: Option<ScanResult> = store.read("scan")?;
+                let mut result = worker.run(&config, include_defaults, &mut |progress| {
+                    let _ = progress_proxy.send_event(UserEvent::ScanProgress(progress));
+                })?;
+                result.compare_with(old.as_ref());
+                if worker.cancelled() {
+                    return Err(Failure::new("スキャンを中止しました。"));
+                }
+                store.write(&result, "scan")?;
+                let capacity = store.record_capacity(&result)?;
+                let version = store.scan_version();
+                let mut values = Map::new();
+                values.insert("durationMs".to_string(), Value::from(result.elapsed));
+                values.insert("files".to_string(), Value::from(result.files));
+                values.insert("skipped".to_string(), Value::from(result.skipped));
+                store.log("Scan completed", "info", values);
+                drop(lease);
+                Ok((result, capacity, version))
+            })();
+            match result {
+                Ok((result, capacity, version)) => {
+                    let _ = proxy.send_event(UserEvent::ScanFinished {
+                        result: Box::new(result),
+                        capacity,
+                        version,
+                    });
+                }
+                Err(error) => {
+                    let cancelled = worker.cancelled();
+                    if cancelled {
+                        store.log("Scan cancelled", "info", Map::new());
+                    }
+                    let _ = proxy.send_event(UserEvent::ScanFailed {
+                        cancelled,
+                        message: error.message,
+                    });
+                }
+            }
+        });
+    }
+
+    pub(crate) fn handle_scan_finished(
+        &mut self,
+        result: ScanResult,
+        capacity: CapacityHistory,
+        version: Option<FileIdentity>,
+    ) {
+        self.scan = Some(result);
+        self.runtime_index = RuntimeIndex::new(self.scan.as_ref());
+        self.scan_version = version;
+        self.capacity = capacity;
+        self.finish_scan();
+        self.load_icons();
+        if self.visible() {
+            if let Some(scan) = self.scan.clone() {
+                self.emit("scan", scan);
+            }
+        }
+        if let Some(scan) = self.scan.clone() {
+            self.handle_rules(None, Some(&scan.items));
+        }
+        if self.visible() {
+            self.refresh(false, false, true);
+        }
+    }
+
+    pub(crate) fn finish_scan(&mut self) {
+        self.last_progress = None;
+        self.scanner = None;
+        if self.visible() {
+            self.emit("progress", Option::<ScanProgress>::None);
+        }
+        if self.pending_scan {
+            self.pending_scan = false;
+            self.start_scan();
+        }
+    }
+
+    pub(crate) fn handle_rules(
+        &mut self,
+        sample: Option<&LiveSample>,
+        items: Option<&[StorageItem]>,
+    ) {
+        if self.testing || self.failed_to_load {
+            return;
+        }
+        let now = epoch();
+        let mut updated = false;
+        for index in 0..self.rules.len() {
+            let rule: Rule = self.rules[index].clone();
+            if !rule.enabled {
+                continue;
+            }
+            let Some(mut message) = self.evaluator.check(&rule, sample, items, now) else {
+                continue;
+            };
+            if rule.throttle && rule.owner_id.is_some() {
+                if let Some(snapshot) = sample {
+                    let front = strata_platform::frontmost_app().map(|app| app.pid);
+                    let active = snapshot
+                        .rows
+                        .iter()
+                        .any(|row| rule.matches_row(row) && Some(row.pid) == front);
+                    let candidate = snapshot
+                        .rows
+                        .iter()
+                        .filter(|row| {
+                            rule.matches_row(row)
+                                && row.adjustable
+                                && !row.limited
+                                && row.cpu.unwrap_or(0.0) > 0.0
+                        })
+                        .max_by(|left, right| {
+                            left.cpu
+                                .unwrap_or(0.0)
+                                .partial_cmp(&right.cpu.unwrap_or(0.0))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                    let can_throttle = if active {
+                        false
+                    } else {
+                        candidate
+                            .map(|row| {
+                                !self.limits.iter().any(|limit| {
+                                    limit.owner == row.owner
+                                        || limit.rule.as_deref() == Some(rule.id.as_str())
+                                })
+                            })
+                            .unwrap_or(false)
+                    };
+                    if can_throttle {
+                        if let Some(row) = candidate {
+                            match self.throttle(row, Some(&rule)) {
+                                Ok(()) => message
+                                    .push_str(" 最も負荷の高い対象の優先度を10分間下げました。"),
+                                Err(error) => {
+                                    message.push(' ');
+                                    message.push_str(&error.message);
+                                }
+                            }
+                        }
+                    } else {
+                        message
+                            .push_str(" 前面で使用中か、変更できるプロセスがないため優先度は変更していません。");
+                    }
+                }
+            }
+            self.rules[index].last = Some(now);
+            self.record(Activity::simple("alert", &rule.title(), &message));
+            if self.visible() {
+                self.emit("message", format!("{} · {}", rule.title(), message));
+            }
+            self.notify(&rule.title(), &message);
+            updated = true;
+        }
+        if updated {
+            let rules = self.rules.clone();
+            self.save(&rules, "rules");
+            if self.visible() {
+                self.refresh(false, false, false);
+            }
+        }
+    }
+
+    pub(crate) fn notify(&mut self, title: &str, body: &str) {
+        if !self.settings.notify || self.testing {
+            return;
+        }
+        if strata_platform::notify(title, body).is_err() {
+            self.fail("通知を送れません。システム設定で通知の許可を確認してください。");
+        }
+    }
+
+    pub(crate) fn clear_expired(&mut self, all: bool, rule: Option<&str>) {
+        let foreground = strata_platform::frontmost_app().map(|app| app.pid);
+        let name = foreground.and_then(|pid| {
+            self.live.as_ref().and_then(|live| {
+                live.rows
+                    .iter()
+                    .find(|row| row.pid == pid)
+                    .map(|row| row.owner.clone())
+            })
+        });
+        let prior = self.limits.clone();
+        let now = epoch();
+        for limit in &prior {
+            let matching_rule = rule
+                .map(|rule| limit.rule.as_deref() == Some(rule))
+                .unwrap_or(false);
+            let front = limit.rule.is_some()
+                && (name.as_deref() == Some(limit.owner.as_str())
+                    || self
+                        .live
+                        .as_ref()
+                        .map(|live| {
+                            live.rows.iter().any(|row| {
+                                Some(row.pid) == foreground
+                                    && limit.owner_id.is_some()
+                                    && row
+                                        .classification
+                                        .as_ref()
+                                        .map(|classification| {
+                                            Some(classification.id.as_str())
+                                                == limit.owner_id.as_deref()
+                                        })
+                                        .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false));
+            if all || matching_rule || limit.until <= now || !limit.active() || front {
+                if let Err(error) = self.release(&limit) {
+                    self.fail(&error.message);
+                }
+            }
+        }
+        if prior != self.limits && self.visible() {
+            self.refresh(false, false, false);
+        }
+    }
+
+    pub(crate) fn recover_limits(&mut self) {
+        self.clear_expired(true, None);
+    }
+
+    pub(crate) fn release(&mut self, limit: &Limit) -> Result<(), Failure> {
+        let active = limit.active();
+        ProcessPolicy::restore(limit)?;
+        self.limits.retain(|item| item != limit);
+        let limits = self.limits.clone();
+        self.save(&limits, "limits");
+        self.record(Activity::simple(
+            "reset",
+            &limit.owner,
+            if active {
+                "優先度を元に戻しました。"
+            } else {
+                "対象が終了したか、優先度が解除されました。"
+            },
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn throttle(
+        &mut self,
+        row: &strata_core::RuntimeRow,
+        rule: Option<&Rule>,
+    ) -> Result<(), Failure> {
+        if self
+            .limits
+            .iter()
+            .any(|limit| limit.pid == row.pid && limit.start == row.start)
+        {
+            return Err(Failure::new("すでに優先度を下げています。"));
+        }
+        let limit = ProcessPolicy::lower(row, 600, rule.map(|rule| rule.id.as_str()))?;
+        let mut next = self.limits.clone();
+        next.push(limit.clone());
+        if let Err(error) = self.store.write(&next, "limits") {
+            let _ = ProcessPolicy::restore(&limit);
+            return Err(error);
+        }
+        self.limits.push(limit);
+        let prefix = if rule.is_none() {
+            ""
+        } else {
+            "ルールを適用し、"
+        };
+        self.record(Activity::simple(
+            "lower",
+            &row.owner,
+            &format!(
+                "{prefix}{}（PID {}）の優先度を10分間下げました。",
+                row.name, row.pid
+            ),
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn quit_process(&mut self, row: &strata_core::RuntimeRow) -> Result<(), Failure> {
+        let app = strata_platform::running_apps()
+            .into_iter()
+            .find(|app| app.pid == row.pid && !app.terminated);
+        let valid = row.terminable && ProcessPolicy::valid(row.pid, row.start);
+        let matching = app
+            .as_ref()
+            .map(|app| app.activation_policy == 0 && app.path == row.app_path)
+            .unwrap_or(false);
+        if !valid || !matching {
+            return Err(Failure::new(
+                "通常終了を依頼できません。アプリの状態を確認してください。",
+            ));
+        }
+        strata_platform::terminate_app(row.pid).map_err(|_| {
+            Failure::new("通常終了を依頼できません。アプリの状態を確認してください。")
+        })?;
+        self.record(Activity::simple(
+            "quit",
+            &row.owner,
+            "通常終了を依頼しました。未保存の作業があると確認画面が開く場合があります。",
+        ));
+        let proxy = self.proxy.clone();
+        let pid = row.pid;
+        let start = row.start;
+        let owner = row.owner.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            let _ = proxy.send_event(UserEvent::QuitCheck { pid, start, owner });
+        });
+        Ok(())
+    }
+
+}

@@ -1,0 +1,241 @@
+mod common;
+
+use common::{path_exists, TempCase};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use strata_core::platform::{is_background_priority, process_info};
+use strata_core::*;
+
+#[test]
+fn real_finder_trash_and_restore_only_disposable_folder() {
+    let case = TempCase::new();
+    let name = format!("StrataFixture-{}", new_uuid());
+    let item = case.setup_node(&name);
+    let active = CleanupService::new();
+    let moved = active.send(&item).unwrap();
+    let record = moved.record.clone().expect("trash record");
+    assert!(record
+        .source
+        .starts_with(&format!("{}/", case.root.to_string_lossy())));
+    assert!(!path_exists(&record.source));
+    assert_eq!(
+        FileIdentity::from_path(&record.destination),
+        item.identity
+    );
+    active.restore(&moved).unwrap();
+    assert!(path_exists(&format!("{}/.pnpm/a/file.txt", record.source)));
+    assert!(!path_exists(&record.destination));
+}
+
+#[test]
+fn process_identity_and_priority_round_trip() {
+    let mut task = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let pid = task.id() as i32;
+    let process = process_info(pid).expect("process info");
+    let mut row = RuntimeRow {
+        pid,
+        parent: process.ppid,
+        start: process.start,
+        name: "Strata Test".to_string(),
+        owner: "Fixture".to_string(),
+        role: "test".to_string(),
+        memory: process.memory,
+        cpu: None,
+        app_path: None,
+        project_name: None,
+        adjustable: false,
+        terminable: false,
+        limited: false,
+        classification: None,
+    };
+    assert!(ProcessPolicy::lower(&row, 30, None).is_err());
+    row.adjustable = true;
+    row.start += 1;
+    assert!(ProcessPolicy::lower(&row, 30, None).is_err());
+    row.start = process.start;
+    assert_eq!(is_background_priority(pid).ok(), Some(false));
+    let change = ProcessPolicy::lower(&row, 30, None).unwrap();
+    assert!(change.active());
+    assert_eq!(is_background_priority(pid).ok(), Some(true));
+    assert!(ProcessPolicy::lower(&row, 30, None).is_err());
+    ProcessPolicy::restore(&change).unwrap();
+    assert!(!change.active());
+    assert_eq!(is_background_priority(pid).ok(), Some(false));
+    ProcessPolicy::restore(&change).unwrap();
+    let _ = task.kill();
+    let _ = task.wait();
+}
+
+#[test]
+fn tracked_files_block_move() {
+    let case = TempCase::new();
+    let item = case.setup_node("App");
+    let app_dir = case.path("App");
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "--force", "node_modules/.pnpm/a/file.txt"],
+    ] {
+        let status = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&app_dir)
+            .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+            .args(&args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let service = case.service();
+    let reason = service.review(&[item.clone()]).lines[0].block.clone();
+    assert!(reason.unwrap_or_default().contains("Git"));
+    assert!(service.send(&item).is_err());
+}
+
+#[test]
+fn inspector_does_not_traverse_symlink_or_parent() {
+    let case = TempCase::new();
+    let item = case.setup_node("App");
+    #[cfg(unix)]
+    {
+        let link_path = format!("{}/outside", item.path);
+        std::os::unix::fs::symlink(&case.root, &link_path).unwrap();
+    }
+    assert!(Inspector::resolve(&item, &["..".to_string()]).is_err());
+    assert!(Inspector::resolve(&item, &[".pnpm/a".to_string()]).is_err());
+    assert!(Inspector::resolve(&item, &["outside".to_string()]).is_err());
+    let contents = Inspector::inspect(&item, &[]).unwrap();
+    assert_eq!(
+        contents.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        vec![".pnpm"]
+    );
+    assert_eq!(contents.total, item.bytes);
+    let child = Inspector::inspect(&item, &[".pnpm".into(), "a".into()]).unwrap();
+    assert_eq!(child.rows.first().unwrap().name, "file.txt");
+    assert!(!child.rows[0].directory);
+}
+
+#[test]
+fn measurements_and_timebase() {
+    let mut probe = SystemProbe::new();
+    let start = probe.read_default();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(150) {
+        std::hint::black_box(std::process::id());
+    }
+    let current = probe.read_default();
+    assert!(current.physical > 0);
+    assert!(current.used > 0);
+    assert!(current.used <= current.physical);
+    assert!(start.cpu.is_none());
+    let cpu = current.cpu.expect("cpu measured");
+    assert!((0.0..=100.0).contains(&cpu));
+    assert!(current.cores.iter().all(|value| (0.0..=100.0).contains(value)));
+    let processors = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    assert_eq!(current.cores.len(), processors);
+    let me = current
+        .rows
+        .iter()
+        .find(|row| row.pid == std::process::id() as i32)
+        .expect("self row");
+    let own_cpu = me.cpu.expect("self cpu");
+    assert!(own_cpu > 0.0);
+    assert!(own_cpu <= 100.0);
+    assert!(!me.adjustable);
+}
+
+#[test]
+fn purge_verifies_trash_location_and_unchanged_contents() {
+    let case = TempCase::new();
+    let active = CleanupService::new();
+    let item = case.setup_node(&format!("Strata-disposable-{}", new_uuid()));
+    let other = case.file("owned-sentinel", 6144);
+    let service = case.service();
+    let outside = service.send(&item).unwrap();
+    assert!(active.purge_confirmed(&outside).is_err());
+    service.restore(&outside).unwrap();
+    let moved = active.send(&item).unwrap();
+    let record = moved.record.clone().unwrap();
+    let added = format!("{}/changed-fixture", record.destination);
+    std::fs::write(&added, [0u8, 1, 2]).unwrap();
+    assert!(active.purge_confirmed(&moved).is_err());
+    assert!(path_exists(&added));
+    active.restore(&moved).unwrap();
+    let new_item = case
+        .scan()
+        .items
+        .into_iter()
+        .find(|candidate| candidate.id == item.id)
+        .expect("rescanned item");
+    let again = active.send(&new_item).unwrap();
+    let r = again.record.clone().expect("receipt");
+    assert!(r
+        .source
+        .starts_with(&format!("{}/", case.root.to_string_lossy())));
+    let result = active.purge_confirmed(&again).unwrap();
+    assert_eq!(result.action, "purge");
+    assert!(other.exists());
+    assert!(FileIdentity::from_path(&r.destination).is_none());
+    assert!(active.purge_confirmed(&again).is_err());
+}
+
+#[test]
+fn navigation_routes_allow_only_known_views_and_exact_ids() {
+    let id = "7e".repeat(10);
+    let mut paths: Vec<AppRequest> = vec![
+        AppRequest::Review(vec![id.clone()]),
+        AppRequest::Process(728, 90_071_234),
+        AppRequest::Item(id.clone()),
+    ];
+    for metric in PlanMetric::all() {
+        paths.push(AppRequest::Plan(*metric));
+    }
+    for request in &paths {
+        let url = request.url().expect("valid url");
+        assert_eq!(AppRequest::parse(&url).as_ref(), Some(request));
+    }
+    let invalid = [
+        format!("trash/{id}"),
+        format!("purge/{id}"),
+        "quit/728/90071234".to_string(),
+        format!("review/{id}?delete=true"),
+        format!("review/{id},{id}"),
+        "plan/".to_string(),
+        "plan/inspect".to_string(),
+        "plan/cpu/quit".to_string(),
+        "plan/memory?apply=true".to_string(),
+        "review/not-an-id".to_string(),
+        "process/0/1".to_string(),
+        "process/9/0".to_string(),
+        "process/9/1234/lower".to_string(),
+        format!("item/{id}/other"),
+        format!("item/{id}%0A"),
+        format!("item/{id}#move"),
+    ];
+    for route in invalid {
+        let url = format!("strata-local://{route}");
+        assert!(AppRequest::parse(&url).is_none(), "route {route}");
+    }
+    assert!(AppRequest::Item("../work".to_string()).url().is_none());
+}
+
+#[test]
+fn receipt_failure_immediately_restores_without_overwriting() {
+    let case = TempCase::new();
+    let item = case.setup_node("App");
+    let service = case.service();
+    let mut destination: Option<String> = None;
+    let result = service.send_with_journal(&item, |event| {
+        destination = event
+            .record
+            .as_ref()
+            .map(|record| record.destination.clone());
+        assert!(FileIdentity::from_path(&item.path).is_none());
+        Err(Failure::new("Test journal error"))
+    });
+    assert!(result.is_err());
+    let destination = destination.expect("destination recorded");
+    assert!(FileIdentity::from_path(&destination).is_none());
+    assert_eq!(FileIdentity::from_path(&item.path), item.identity);
+    assert!(path_exists(&format!("{}/.pnpm/a/file.txt", item.path)));
+}

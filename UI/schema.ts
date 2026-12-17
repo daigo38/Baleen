@@ -284,10 +284,16 @@ export type Event =
 
 declare global {
   interface Window {
-    webkit: { messageHandlers: { host: { postMessage: (message: object) => void } } };
+    ipc?: { postMessage: (message: string) => void };
+    webkit?: { messageHandlers?: { host?: { postMessage: (message: object) => void } } };
     strataEvent: (event: Event) => void;
   }
 }
 export function send(type: string, values: Record<string, unknown> = {}) {
-  window.webkit.messageHandlers.host.postMessage({ type, ...values });
+  const payload = { type, ...values };
+  if (window.ipc?.postMessage) {
+    window.ipc.postMessage(JSON.stringify(payload));
+  } else {
+    window.webkit?.messageHandlers?.host?.postMessage(payload);
+  }
 }

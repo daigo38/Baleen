@@ -1,0 +1,79 @@
+pub mod actions;
+pub mod analysis;
+pub mod app_request;
+pub mod catalog;
+pub mod classification;
+pub mod detection;
+pub mod dimensions;
+pub mod directory;
+pub mod discovery;
+pub mod file_kinds;
+pub mod live;
+pub mod local;
+pub mod report;
+pub mod runtime_index;
+pub mod scanner;
+pub mod storage;
+
+pub use actions::{
+    new_uuid, Activity, CleanupService, FinderTrash, Limit, ProcessPolicy, Recycler, Review,
+    ReviewLine, TrashRecord,
+};
+pub use analysis::{
+    evidence_for, Advice, AdviceAction, EvidenceRange, PlanMetric, PressureEvidence, PressureGroup,
+    Rule, RuleEvaluator, RuleTrigger,
+};
+pub use app_request::AppRequest;
+pub use catalog::{Catalog, Partition, Tool};
+pub use classification::{Classification, Confidence, Entity, LabelSource, Labels, NodeDependencies, ProjectContext};
+pub use detection::{
+    auto_scan_trigger, AutoScanTrigger, CapacityCell, CapacityDay, CapacityGrowth, CapacityHistory,
+};
+pub use dimensions::{
+    GroupedProcesses, GroupedStorage, ProcessDimension, ProcessIntersection, ReportAxis,
+    StorageDimension, StorageIntersection,
+};
+pub use directory::{DirectoryContents, DirectoryEntry, Inspector};
+pub use discovery::{App, ApplicationIndex, Discovery, LinkedProjects};
+pub use file_kinds::FileKinds;
+pub use live::{
+    LiveSample, Pressure, RuntimeRow, SamplePoint, SystemProbe, Usage, UsagePoint,
+};
+pub use local::{
+    compact, epoch, home, leaf, number, parent, physical_directory, safe_path, sha256_key,
+    subpath, LocalStore, ScanLease, GIB, MIB,
+};
+pub use report::{
+    ProcessGroup, ProcessSelection, ProcessSelectionEntry, Report, ReportActivitySummary,
+    ReportCell, ReportEntry, ReportOptions, ReportTotal, Resource,
+};
+pub use runtime_index::{RuntimeIndex, RuntimeMatch};
+pub use scanner::StorageScanner;
+pub use storage::{
+    Bucket, Change, Cleanup, Comparison, InactiveBytes, Kind, ScanProgress, ScanResult, Settings,
+    StorageItem, Volume,
+};
+pub use strata_platform::FileIdentity;
+pub use strata_platform as platform;
+
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub message: String,
+}
+
+impl Failure {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Failure {}

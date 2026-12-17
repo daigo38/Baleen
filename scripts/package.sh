@@ -48,41 +48,65 @@ if [[ ! -x node_modules/.bin/tsc ]]; then
 fi
 bun run check
 bun run build
-for arch in arm64 x86_64; do
-  target="$arch-apple-macosx14.0"
-  swift build -c release --triple "$target" -j "${STRATA_JOBS:-2}"
-  lib="$(swift build -c release --triple "$target" --show-bin-path)"
-  for tool in Strata strata-cli; do
-    install -m 755 "$lib/$tool" "$STAGE/$tool-$arch"
+arch_targets=()
+if command -v rustup >/dev/null 2>&1; then
+  installed="$(rustup target list --installed 2>/dev/null || true)"
+  if grep -qx 'aarch64-apple-darwin' <<<"$installed" && grep -qx 'x86_64-apple-darwin' <<<"$installed"; then
+    arch_targets=(aarch64-apple-darwin x86_64-apple-darwin)
+  fi
+fi
+if (( ${#arch_targets[@]} > 0 )); then
+  for target in "${arch_targets[@]}"; do
+    case "$target" in
+      aarch64-apple-darwin) arch=arm64 ;;
+      x86_64-apple-darwin) arch=x86_64 ;;
+    esac
+    cargo build --release --target "$target" -j "${STRATA_JOBS:-2}" -p strata-app -p strata-cli
+    for tool in Strata strata-cli; do
+      install -m 755 "target/$target/release/$tool" "$STAGE/$tool-$arch"
+    done
   done
-done
-for tool in Strata strata-cli; do
-  lipo -create "$STAGE/$tool-arm64" "$STAGE/$tool-x86_64" -output "$MACOS/$tool"
-  strip -S "$MACOS/$tool"
-  lipo "$MACOS/$tool" -verify_arch arm64 x86_64
-done
+  for tool in Strata strata-cli; do
+    lipo -create "$STAGE/$tool-arm64" "$STAGE/$tool-x86_64" -output "$MACOS/$tool"
+    lipo "$MACOS/$tool" -verify_arch arm64 x86_64
+  done
+else
+  cargo build --release -j "${STRATA_JOBS:-2}" -p strata-app -p strata-cli
+  for tool in Strata strata-cli; do
+    install -m 755 "target/release/$tool" "$MACOS/$tool"
+  done
+fi
 cp Resources/Info.plist "$APP/Contents/"
 plutil -lint "$APP/Contents/Info.plist"
 cp dist/index.html dist/main.js dist/app.css "$RES/UI/"
 cp node_modules/lucide/LICENSE "$RES/Lucide-LICENSE.txt"
-swift scripts/icon.swift "$STAGE/AppIcon.iconset"
-iconutil -c icns "$STAGE/AppIcon.iconset" -o "$RES/AppIcon.icns"
+cp Resources/AppIcon.icns "$RES/AppIcon.icns"
 codesign --force --sign - --timestamp=none --identifier local.strata.cli "$MACOS/strata-cli"
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --strict --deep "$APP"
 "$MACOS/Strata" --self-test
 if [[ "$MODE" == install ]]; then
-  swift scripts/install-data.swift
+  "$MACOS/strata-cli" install-data
   mkdir -p "$(dirname "$CLI")"
   mv -n "$APP" "$DEST"
   [[ ! -e "$APP" ]]
   ln -s "$DEST/Contents/MacOS/strata-cli" "$CLI"
 elif [[ "$MODE" == update ]]; then
   checkStrataUpdate
-  swift scripts/install-data.swift
+  "$MACOS/strata-cli" install-data
   # On a failed verification swap the old application back before leaving the staging directory.
   function exchangeStrataApps() {
-    swift -e 'import Darwin; if renamex_np(CommandLine.arguments[1],CommandLine.arguments[2],UInt32(RENAME_SWAP)) != 0 { perror("Strata update"); exit(1) }' "$APP" "$DEST"
+    /usr/bin/python3 - "$APP" "$DEST" <<'PY'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+renamex = libc.renamex_np
+renamex.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+renamex.restype = ctypes.c_int
+if renamex(sys.argv[1].encode(), sys.argv[2].encode(), 0x2) != 0:
+    err = ctypes.get_errno()
+    print(f"Strata update: {os.strerror(err)}", file=sys.stderr)
+    sys.exit(1)
+PY
   }
   ditto -c -k --keepParent "$DEST" "$STAGE/previous.zip"
   mv "$STAGE/previous.zip" "$ROOT/.build/Strata-previous.zip"
