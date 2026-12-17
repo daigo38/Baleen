@@ -95,6 +95,7 @@ final class StrataApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
     var request: AppRequest?
     var contentsID: UUID?
     var failedToLoad = false
+    var offscreen = false
     var pendingError: String?
     var advice: [Advice] = []
     var lastVisible = true
@@ -175,6 +176,7 @@ final class StrataApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
     }
 
     func buildWindow(offscreen: Bool = false) {
+        self.offscreen = offscreen
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, name: "host")
@@ -281,10 +283,11 @@ final class StrataApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
             icons: full ? iconData : nil)
     }
     func refresh(_ all: Bool = false, history: Bool = false, icons: Bool = false) {
+        guard visible else { return }
         evidence = evidenceFor(points, guardPoints: guardPoints)
         advice = Advice.make(
             scan?.items ?? [], live: live, usage: usage, settings: settings, evidence: evidence, events: events,
-            capacity: capacity, samples: points)
+            capacity: capacity, samples: points, previousScanAt: scan?.previous)
         var data = payload(all)
         if history {
             data.samples = points
@@ -370,6 +373,10 @@ final class StrataApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
         if window == nil || testing { return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        if ready && loaded && !lastVisible {
+            lastVisible = true
+            refresh(true)
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         show()

@@ -7,14 +7,38 @@ public struct CapacityCell: Codable, Equatable {
     public var kind: String
     public var bytes: UInt64
     public var days: Int
-    public init(ownerKey: String, owner: String, kind: String, bytes: UInt64, days: Int = 0) {
+    public var partial: Bool
+    public init(
+        ownerKey: String, owner: String, kind: String, bytes: UInt64, days: Int = 0, partial: Bool = false
+    ) {
         self.ownerKey = ownerKey
         self.owner = owner
         self.kind = kind
         self.bytes = bytes
         self.days = days
+        self.partial = partial
     }
-    enum CodingKeys: String, CodingKey { case ownerKey = "o", owner = "n", kind = "k", bytes = "b", days = "d" }
+    enum CodingKeys: String, CodingKey {
+        case ownerKey = "o", owner = "n", kind = "k", bytes = "b", days = "d", partial = "p"
+    }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ownerKey = try container.decode(String.self, forKey: .ownerKey)
+        owner = try container.decode(String.self, forKey: .owner)
+        kind = try container.decode(String.self, forKey: .kind)
+        bytes = try container.decode(UInt64.self, forKey: .bytes)
+        days = try container.decodeIfPresent(Int.self, forKey: .days) ?? 0
+        partial = try container.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+    }
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(ownerKey, forKey: .ownerKey)
+        try container.encode(owner, forKey: .owner)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(bytes, forKey: .bytes)
+        try container.encode(days, forKey: .days)
+        try container.encode(partial, forKey: .partial)
+    }
 }
 
 public struct CapacityDay: Codable, Equatable {
@@ -68,13 +92,17 @@ public struct CapacityHistory: Codable, Equatable {
             var bytes: UInt64
             var mask: UInt32
             var hasMask: Bool
+            var partial: Bool
         }
         var groups = [String: Sum]()
         for item in scan.items where item.bytes > 0 {
             let ownerKey = item.classification?.id ?? "name:" + item.owner
             let k = ownerKey + "\u{0}" + item.kind.rawValue
-            var sum = groups[k] ?? Sum(ownerKey: ownerKey, owner: item.owner, kind: item.kind.rawValue, bytes: 0, mask: 0, hasMask: false)
+            var sum = groups[k] ?? Sum(
+                ownerKey: ownerKey, owner: item.owner, kind: item.kind.rawValue, bytes: 0, mask: 0, hasMask: false,
+                partial: false)
             sum.bytes += item.bytes
+            sum.partial = sum.partial || item.partial || item.errors > 0
             if let mask = item.dayMask {
                 sum.mask |= mask
                 sum.hasMask = true
@@ -85,13 +113,12 @@ public struct CapacityHistory: Codable, Equatable {
             guard sum.bytes >= minimumCellBytes else { return nil }
             return CapacityCell(
                 ownerKey: sum.ownerKey, owner: sum.owner, kind: sum.kind, bytes: sum.bytes,
-                days: sum.hasMask ? sum.mask.nonzeroBitCount : 0)
+                days: sum.hasMask ? sum.mask.nonzeroBitCount : 0, partial: sum.partial)
         }.sorted {
             $0.bytes == $1.bytes
                 ? ($0.ownerKey == $1.ownerKey ? $0.kind < $1.kind : $0.ownerKey < $1.ownerKey) : $0.bytes > $1.bytes
         }
-        return CapacityDay(
-            at: scan.at, scope: scope(scan), partial: scan.skipped > 0 || !scan.unavailable.isEmpty, cells: cells)
+        return CapacityDay(at: scan.at, scope: scope(scan), partial: !scan.unavailable.isEmpty, cells: cells)
     }
 
     @discardableResult
@@ -120,11 +147,16 @@ public struct CapacityHistory: Codable, Equatable {
         guard let baseline = candidates.min(by: {
             abs($0.at - target) == abs($1.at - target) ? $0.at < $1.at : abs($0.at - target) < abs($1.at - target)
         }) else { return [] }
-        var old = [String: UInt64]()
-        for cell in baseline.cells { old[cell.ownerKey + "\u{0}" + cell.kind] = cell.bytes }
+        var old = [String: (bytes: UInt64, partial: Bool)]()
+        for cell in baseline.cells {
+            old[cell.ownerKey + "\u{0}" + cell.kind] = (cell.bytes, cell.partial)
+        }
         var output = [CapacityGrowth]()
         for cell in latest.cells {
-            let before = old[cell.ownerKey + "\u{0}" + cell.kind] ?? 0
+            guard !cell.partial else { continue }
+            let prior = old[cell.ownerKey + "\u{0}" + cell.kind]
+            guard prior?.partial != true else { continue }
+            let before = prior?.bytes ?? 0
             let delta = Int64(cell.bytes) - Int64(before)
             guard delta > 0 else { continue }
             output.append(
@@ -169,6 +201,58 @@ private func isBundleIdentifier(_ value: String) -> Bool {
     }
 }
 
+private let wasteKinds: Set<Kind> = [
+    .caches, .builds, .logs, .pnpm, .npm, .yarn, .bun, .node, .python, .packages, .tools, .simulators,
+    .virtual, .git, .support, .application, .backups, .models,
+]
+private let surgeKinds: Set<Kind> = wasteKinds.subtracting([.application])
+private let staleHoardKinds: Set<Kind> = [.logs, .caches, .builds, .simulators, .backups, .archives, .packages]
+
+private func growthGuidance(_ kind: Kind) -> String {
+    switch kind {
+    case .logs: return "ログの保存期間やローテーションを確認してください。"
+    case .caches: return "関連アプリのキャッシュ設定や保存期間を確認してください。"
+    case .builds: return "使っていない成果物は整理し、作成元の設定を確認してください。"
+    case .virtual: return "仮想マシンのディスク割り当てやスナップショットを確認してください。"
+    case .simulators: return "使っていないシミュレータ端末を確認し、ストレージの割り当てを見直してください。"
+    case .pnpm, .npm, .yarn, .bun, .node, .python, .packages:
+        return "使っていないプロジェクトの依存パッケージでないか確認してください。"
+    default: return "増加の内訳を確認し、不要なら整理するか、増加を監視するルールを作ってください。"
+    }
+}
+
+private func staleHoardGuidance(_ kind: Kind) -> String {
+    switch kind {
+    case .logs: return "ログの保存期間やローテーションを設定し、古いログを整理してください。"
+    case .caches: return "キャッシュの保存期間や上限を確認し、使っていない古いキャッシュを整理してください。"
+    case .builds: return "使っていない古いビルド成果物を整理し、生成元の保存設定を確認してください。"
+    case .simulators: return "使っていないシミュレータ端末や古いデータを整理してください。"
+    case .packages: return "使っていないプロジェクトのパッケージが残っていないか確認してください。"
+    case .archives: return "不要な古いアーカイブやバックアップを確認し、保存先を見直してください。"
+    case .backups: return "古いバックアップの保持期間を確認し、不要なものを整理してください。"
+    default: return "古いデータの内訳を確認し、保存期間や容量の上限を見直してください。"
+    }
+}
+
+public enum AutoScanTrigger: Equatable, Sendable {
+    case storageRule
+    case daily
+}
+
+/// Decides whether Strata should start a scan automatically right now.
+public func autoScanTrigger(
+    at t: Int64, scanAt: Int64?, lastScanRequest: Int64, hasStorageRule: Bool, intervalMinutes: Int
+) -> AutoScanTrigger? {
+    let sinceScanOrRequest = max(scanAt ?? 0, lastScanRequest)
+    if hasStorageRule, t - sinceScanOrRequest >= Int64(intervalMinutes) * 60 {
+        return .storageRule
+    }
+    if let scanAt, t - scanAt >= 86400, t - lastScanRequest >= 3600 {
+        return .daily
+    }
+    return nil
+}
+
 extension Advice {
     static func growthAdvice(
         items: [StorageItem], live: LiveSample?, usage: Usage, settings: Settings,
@@ -187,10 +271,6 @@ extension Advice {
             let ownerKey = item.classification?.id ?? "name:" + item.owner
             groups[ownerKey + "\u{0}" + item.kind.rawValue, default: []].append(item)
         }
-        let wasteKinds: Set<Kind> = [
-            .caches, .builds, .logs, .pnpm, .npm, .yarn, .bun, .node, .python, .packages, .tools, .simulators,
-            .virtual, .git, .support, .application, .backups, .models,
-        ]
         var output = [Advice]()
         for g in growths {
             guard let kind = Kind(rawValue: g.kind), wasteKinds.contains(kind) else { continue }
@@ -219,17 +299,7 @@ extension Advice {
             let spanDays = max(1, Int((g.toAt - g.fromAt + 43200) / 86400))
             let idleDays = max(0, Int((at - lastUsed) / 86400))
             let rate = number(delta / UInt64(spanDays))
-            let guidance: String
-            switch kind {
-            case .logs: guidance = "ログの保存期間やローテーションを確認してください。"
-            case .caches: guidance = "関連アプリのキャッシュ設定や保存期間を確認してください。"
-            case .builds: guidance = "使っていない成果物は整理し、作成元の設定を確認してください。"
-            case .virtual: guidance = "仮想マシンのディスク割り当てやスナップショットを確認してください。"
-            case .simulators: guidance = "使っていないシミュレータ端末を確認し、ストレージの割り当てを見直してください。"
-            case .pnpm, .npm, .yarn, .bun, .node, .python, .packages:
-                guidance = "使っていないプロジェクトの依存パッケージでないか確認してください。"
-            default: guidance = "増加の内訳を確認し、不要なら整理するか、増加を監視するルールを作ってください。"
-            }
+            let guidance = growthGuidance(kind)
             output.append(
                 Advice(
                     id: "growth-" + key(g.ownerKey + "\u{0}" + g.kind), type: .inspect,
@@ -241,6 +311,66 @@ extension Advice {
         }
         output.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
         return Array(output.prefix(3))
+    }
+
+    static func surgeAdvice(
+        items: [StorageItem], settings: Settings, eligibleIDs: Set<String>, previousScanAt: Int64?, at: Int64
+    ) -> [Advice] {
+        let ignored = Set(settings.ignore)
+        var output = [Advice]()
+        for item in items {
+            guard !ignored.contains(item.id), !item.partial, item.errors == 0,
+                !eligibleIDs.contains(item.id), !LocalStore.protects(item.path),
+                surgeKinds.contains(item.kind),
+                let rawDelta = item.delta, rawDelta > 0
+            else { continue }
+            let added = UInt64(rawDelta)
+            guard added >= GiB else { continue }
+            let before = item.bytes > added ? item.bytes - added : 0
+            let halfBefore = before / 2 + before % 2
+            guard before == 0 || added >= halfBefore || added >= 3 * GiB else { continue }
+            let reason: String
+            if let previousScanAt, previousScanAt > 0, previousScanAt < at {
+                reason =
+                    "前回スキャンから約\(spanLabel(at - previousScanAt))で \(number(before)) から \(number(item.bytes)) に増加しました（+\(number(added))）。"
+            } else {
+                reason = "前回スキャン時点の \(number(before)) から \(number(item.bytes)) に増加しました（+\(number(added))）。"
+            }
+            output.append(
+                Advice(
+                    id: "surge-" + item.id, type: .inspect,
+                    title: "\(item.owner) の \(item.name) が急増（+\(number(added))）",
+                    reason: reason, next: growthGuidance(item.kind), owner: item.owner,
+                    kind: item.kind.rawValue, itemIDs: [item.id], bytes: added, signal: "surge",
+                    confidence: added >= 3 * GiB ? "高" : "中"))
+        }
+        output.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        return Array(output.prefix(2))
+    }
+
+    static func staleHoardAdvice(
+        items: [StorageItem], ignored: Set<String>, eligibleIDs: Set<String>, excludedIDs: Set<String>, at: Int64
+    ) -> [Advice] {
+        var output = [Advice]()
+        for item in items {
+            guard !ignored.contains(item.id), !eligibleIDs.contains(item.id), !excludedIDs.contains(item.id),
+                staleHoardKinds.contains(item.kind), item.bytes >= 2 * GiB,
+                let inactive = item.inactiveBytes,
+                inactive.atLeast30d >= GiB,
+                inactive.atLeast30d * 10 >= item.bytes * 8
+            else { continue }
+            let percent = inactive.atLeast30d * 100 / item.bytes
+            output.append(
+                Advice(
+                    id: "stale-hoard-" + item.id, type: .inspect,
+                    title: "\(item.owner) の \(item.name) に古いデータが蓄積",
+                    reason:
+                        "全 \(number(item.bytes)) のうち \(percent)%（\(number(inactive.atLeast30d))）が30日以上参照も更新もされていません。",
+                    next: staleHoardGuidance(item.kind), owner: item.owner, kind: item.kind.rawValue,
+                    itemIDs: [item.id], bytes: inactive.atLeast30d, signal: "stale-hoard", confidence: "中"))
+        }
+        output.sort { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+        return Array(output.prefix(2))
     }
 
     static func churnAdvice(
@@ -389,7 +519,7 @@ extension Advice {
         let recent = samples.filter { $0.at >= at - 86400 && $0.at <= at + 120 && $0.cpu != nil }.sorted {
             $0.at < $1.at
         }
-        guard recent.count >= 10 else { return [] }
+        guard recent.count >= 2 else { return [] }
         let excluded: Set<String> = [
             "macOS", "Strata", "Finder", "WindowServer", "Dock", "SystemUIServer", "ControlCenter", "loginwindow",
             "WindowManager",
@@ -441,6 +571,118 @@ extension Advice {
                     reason: "過去24時間の計測で、CPU がほぼ0のまま \(number(idle.memory)) を約\(spanLabel(idle.duration))保持しています。\(gap)",
                     next: "使う予定がなければ、通常終了してメモリを空けてください。",
                     owner: idle.owner, bytes: idle.memory, signal: "idle-memory", confidence: "中"))
+        }
+
+        struct Leak {
+            let owner: String
+            let m1: UInt64
+            let m3: UInt64
+            let gain: UInt64
+            let span: Int64
+            let perHour: UInt64
+        }
+        var leaks = [Leak]()
+        for (owner, rows) in rowsByOwner {
+            guard !excluded.contains(owner) else { continue }
+            var observed = [(at: Int64, memory: UInt64)]()
+            for sample in recent {
+                if let memory = sample.memoryTop[owner] { observed.append((sample.at, memory)) }
+            }
+            guard observed.count >= 20 else { continue }
+            var start = observed.count - 1
+            while start > 0 && observed[start].at - observed[start - 1].at <= 600 { start -= 1 }
+            let run = Array(observed[start...])
+            guard run.count >= 20, let first = run.first, let last = run.last,
+                last.at - first.at >= 7200
+            else { continue }
+            let n = run.count
+            let q = n / 4
+            let m1 = median(Array(run[0..<q].map(\.memory)))
+            let m2 = median(Array(run[q..<(n - q)].map(\.memory)))
+            let m3 = median(Array(run[(n - q)...].map(\.memory)))
+            let peak = run.map(\.memory).max() ?? 0
+            let current = rows.reduce(UInt64(0)) { $0 + $1.memory }
+            guard m1 > 0, m2 >= m1, m3 > m2 else { continue }
+            let gain = m3 - m1
+            guard gain >= 512 * MiB, gain * 10 >= m1 * 3 else { continue }
+            guard m3 * 100 >= peak * 85, current * 100 >= peak * 80 else { continue }
+            let span = last.at - first.at
+            let hours = Double(span) / 3600
+            let perHour = UInt64(Double(gain) / hours)
+            leaks.append(Leak(owner: owner, m1: m1, m3: m3, gain: gain, span: span, perHour: perHour))
+        }
+        leaks.sort { $0.gain > $1.gain }
+        for leak in leaks.prefix(2) {
+            output.append(
+                Advice(
+                    id: "memory-leak-" + key(leak.owner), type: .memory,
+                    title: "\(leak.owner) のメモリ使用量が増え続けています",
+                    reason:
+                        "約\(spanLabel(leak.span))で \(number(leak.m1)) から \(number(leak.m3)) へ増加（1時間あたり約 +\(number(leak.perHour))）し、解放されていません。",
+                    next: "作業を保存したうえでアプリの再起動や不要なタブ・処理の整理を検討してください。",
+                    owner: leak.owner, bytes: leak.gain, signal: "memory-leak", confidence: "中"))
+        }
+
+        struct Spike {
+            var owner: String
+            var hits: Int
+            var maxGain: UInt64
+            var peak: UInt64
+        }
+        var spikes = [String: Spike]()
+        if recent.count >= 2 {
+            for index in 1..<recent.count {
+                let previous = recent[index - 1]
+                let current = recent[index]
+                guard previous.pressure == .normal,
+                    current.pressure == .warning || current.pressure == .critical,
+                    current.at >= previous.at, current.at - previous.at <= 180
+                else { continue }
+                let transitionAt = current.at
+                let baselineSamples = recent.filter {
+                    $0.pressure == .normal && $0.at >= transitionAt - 1200 && $0.at <= transitionAt - 60
+                }
+                let spikeSamples = recent.filter {
+                    ($0.pressure == .warning || $0.pressure == .critical) && $0.at >= transitionAt
+                        && $0.at <= transitionAt + 180
+                }
+                var baseline = [String: [UInt64]]()
+                for sample in baselineSamples {
+                    for (owner, memory) in sample.memoryTop where !excluded.contains(owner) {
+                        baseline[owner, default: []].append(memory)
+                    }
+                }
+                var peaks = [String: UInt64]()
+                for sample in spikeSamples {
+                    for (owner, memory) in sample.memoryTop where !excluded.contains(owner) {
+                        peaks[owner] = max(peaks[owner] ?? 0, memory)
+                    }
+                }
+                for (owner, peak) in peaks {
+                    guard let base = baseline[owner], !base.isEmpty else { continue }
+                    let middle = median(base)
+                    guard peak > middle else { continue }
+                    let gain = peak - middle
+                    guard gain >= 256 * MiB else { continue }
+                    var entry = spikes[owner] ?? Spike(owner: owner, hits: 0, maxGain: 0, peak: 0)
+                    entry.hits += 1
+                    entry.maxGain = max(entry.maxGain, gain)
+                    entry.peak = max(entry.peak, peak)
+                    spikes[owner] = entry
+                }
+            }
+        }
+        if let best = spikes.values.sorted(by: {
+            $0.hits == $1.hits ? $0.maxGain > $1.maxGain : $0.hits > $1.hits
+        }).first {
+            output.append(
+                Advice(
+                    id: "pressure-spike-" + key(best.owner), type: .memory,
+                    title: "\(best.owner) がメモリ圧迫の直前に急増",
+                    reason:
+                        "過去24時間のメモリ警告・危険への移行直前に \(number(best.maxGain)) 増加しました（検知 \(best.hits) 回、ピーク \(number(best.peak))）。",
+                    next: "圧迫の引き金になっている可能性があります。重い処理やタブ・端末の同時起動を見直してください。",
+                    owner: best.owner, bytes: best.maxGain, signal: "pressure-spike", confidence: "中"))
         }
 
         var highByOwner = [String: [(at: Int64, cpu: Double)]]()

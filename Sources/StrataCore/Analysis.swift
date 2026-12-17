@@ -138,7 +138,8 @@ public struct Advice: Codable {
     public static func make(
         _ items: [StorageItem], live: LiveSample?, usage: Usage, settings: Settings,
         evidence: PressureEvidence, events: [Activity] = [], at: Int64 = epoch,
-        capacity: CapacityHistory = CapacityHistory(), samples: [SamplePoint] = []
+        capacity: CapacityHistory = CapacityHistory(), samples: [SamplePoint] = [],
+        previousScanAt: Int64? = nil
     ) -> [Advice] {
         let ignored = Set(settings.ignore)
         let running = Set(live?.rows.map(\.owner) ?? [])
@@ -202,8 +203,22 @@ public struct Advice: Codable {
         }
         var seenKinds = Set<Kind>()
         let eligibleIDs = Set(eligible.map(\.id))
+        let growth = Advice.growthAdvice(
+            items: items, live: live, usage: usage, settings: settings, history: capacity, eligibleIDs: eligibleIDs,
+            at: at)
+        let growthKeys = Set(growth.map { ($0.owner ?? "") + "\u{0}" + ($0.kind ?? "") })
+        let surge = Advice.surgeAdvice(
+            items: items, settings: settings, eligibleIDs: eligibleIDs, previousScanAt: previousScanAt, at: at
+        ).filter { !growthKeys.contains(($0.owner ?? "") + "\u{0}" + ($0.kind ?? "")) }
+        let surgeIDs = Set(surge.flatMap(\.itemIDs))
+        let churnIDs = Set(churn.advice.flatMap(\.itemIDs))
+        let staleHoard = Advice.staleHoardAdvice(
+            items: items, ignored: ignored, eligibleIDs: eligibleIDs,
+            excludedIDs: returned.union(churnIDs).union(surgeIDs), at: at)
+        let surfacedIDs = surgeIDs.union(staleHoard.flatMap(\.itemIDs))
         for heavy in items.sorted(by: { $0.bytes > $1.bytes }) {
             guard heavy.bytes >= 3 * GiB, !ignored.contains(heavy.id), !returned.contains(heavy.id),
+                !surfacedIDs.contains(heavy.id),
                 [.builds, .caches, .logs, .media, .archives, .packages, .virtual].contains(heavy.kind),
                 !eligibleIDs.contains(heavy.id), seenKinds.insert(heavy.kind).inserted
             else { continue }
@@ -241,10 +256,9 @@ public struct Advice: Codable {
                     id: "disk-free", type: .free, title: "空き容量の低下を監視",
                     reason: reason, next: "スワップの推移と増えた項目を確認し、余裕があるうちに気づける通知を設定します。"))
         }
-        result.append(
-            contentsOf: Advice.growthAdvice(
-                items: items, live: live, usage: usage, settings: settings, history: capacity,
-                eligibleIDs: eligibleIDs, at: at))
+        result.append(contentsOf: growth)
+        result.append(contentsOf: surge)
+        result.append(contentsOf: staleHoard)
         result.append(contentsOf: churn.advice)
         result.append(
             contentsOf: Advice.orphanAdvice(items: items, live: live, usage: usage, ignored: ignored, at: at))
@@ -271,6 +285,10 @@ public struct Advice: Codable {
                     next: "重い処理の追加を待ち、不要なアプリを通常の手順で終了します。", owner: group.key))
         }
         let runtime = Advice.runtimeAdvice(items: items, live: live, usage: usage, samples: samples, at: at)
+        let spikeOwners = Set(runtime.filter { $0.signal == "pressure-spike" }.compactMap(\.owner))
+        if !spikeOwners.isEmpty {
+            result.removeAll { $0.id == "pressure" && $0.owner.map(spikeOwners.contains) == true }
+        }
         let existing = Set(result.map { "\($0.type.rawValue)|\($0.owner ?? "")" })
         result += runtime.filter { !existing.contains("\($0.type.rawValue)|\($0.owner ?? "")") }
         if let process = live?.rows.filter({ $0.adjustable && !$0.limited }).max(by: { ($0.cpu ?? 0) < ($1.cpu ?? 0) }

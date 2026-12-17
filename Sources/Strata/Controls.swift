@@ -97,7 +97,7 @@ extension StrataApp {
                 do { try release(limit) } catch { fail(error.localizedDescription) }
             }
         }
-        if prior != limits { refresh() }
+        if prior != limits && visible { refresh() }
     }
     func recoverLimits() { clearExpired(all: true) }
     func release(_ limit: Limit) throws {
@@ -163,13 +163,13 @@ extension StrataApp {
             }
             rules[i].last = epoch
             record(Activity("alert", rule.title, message))
-            emit("message", rule.title + " · " + message)
+            if visible { emit("message", rule.title + " · " + message) }
             notify(rule.title, message)
             updated = true
         }
         if updated {
             save(rules, "rules")
-            refresh()
+            if visible { refresh() }
         }
     }
 

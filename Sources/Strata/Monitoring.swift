@@ -52,7 +52,9 @@ extension StrataApp {
         guard !testing, !failedToLoad else { return }
         do { try store.write(record, key) } catch { fail(error.localizedDescription) }
     }
-    var visible: Bool { testing || (window?.isVisible == true && window?.occlusionState.contains(.visible) == true) }
+    var visible: Bool {
+        testing || offscreen || (window?.isVisible == true && window?.occlusionState.contains(.visible) == true)
+    }
     var monitoring: Bool { settings.menu || rules.contains(where: \.enabled) || !limits.isEmpty }
     func tick() {
         let t = epoch
@@ -63,13 +65,14 @@ extension StrataApp {
             }
             lastDay = t / 86400
         }
-        if !visible && !monitoring {
+        if !visible && !monitoring && (testing || failedToLoad) {
             lastVisible = false
             return
         }
-        let rate: Int64 = visible ? 3 : 10
-        if !reading && (t - lastMeasure >= rate || t < lastMeasure || !lastVisible) { sample() }
-        if visible && !lastVisible { refresh(true) }
+        let appeared = visible && !lastVisible
+        let rate: Int64 = visible ? 3 : (monitoring ? 10 : 30)
+        if !reading && (t - lastMeasure >= rate || t < lastMeasure || appeared) { sample() }
+        if appeared { refresh(true) }
         lastVisible = visible
         if testing || failedToLoad { return }
         if t - lastCacheCheck >= 5 && scanner == nil && !acting && !checkingCache && !reviewing {
@@ -83,14 +86,16 @@ extension StrataApp {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.settings.guardHistory else { return }
                     self.guardPoints = historic
-                    self.refresh(history: true)
+                    if self.visible { self.refresh(history: true) }
                 }
             }
         }
-        if rules.contains(where: { $0.enabled && $0.trigger == .storage }),
-            t - max(scan?.at ?? 0, lastScanRequest) >= Int64(settings.interval * 60), !acting, scanner == nil
-        {
-            startScan()
+        if !acting, scanner == nil {
+            let trigger = autoScanTrigger(
+                at: t, scanAt: scan?.at, lastScanRequest: lastScanRequest,
+                hasStorageRule: rules.contains(where: { $0.enabled && $0.trigger == .storage }),
+                intervalMinutes: settings.interval)
+            if trigger != nil { startScan() }
         }
     }
 
@@ -138,7 +143,7 @@ extension StrataApp {
             clearExpired()
         }
         // Refresh recommendations as soon as CPU samples become available or pressure changes.
-        if first || (readingsChanged && data.at > lastRefresh) || data.at - lastRefresh > 30 {
+        if visible && (first || (readingsChanged && data.at > lastRefresh) || data.at - lastRefresh > 30) {
             refresh(icons: first)
         }
     }
@@ -168,9 +173,9 @@ extension StrataApp {
                     capacity = capacityHistory
                     reviewed = []
                     loadIcons()
-                    emit("scan", saved)
+                    if visible { emit("scan", saved) }
                     handleRules(sample: nil, items: saved.items)
-                    refresh(icons: true)
+                    if visible { refresh(icons: true) }
                 }
             } catch {
                 DispatchQueue.main.async { [self] in
@@ -215,9 +220,9 @@ extension StrataApp {
                     capacity = capacityHistory
                     finishScan()
                     loadIcons()
-                    emit("scan", result)
+                    if visible { emit("scan", result) }
                     handleRules(sample: nil, items: result.items)
-                    refresh(icons: true)
+                    if visible { refresh(icons: true) }
                 }
             } catch {
                 DispatchQueue.main.async { [self] in
@@ -235,7 +240,7 @@ extension StrataApp {
     func finishScan() {
         lastProgress = nil
         scanner = nil
-        emit("progress", Optional<ScanProgress>.none)
+        if visible { emit("progress", Optional<ScanProgress>.none) }
         if pendingScan {
             pendingScan = false
             startScan()

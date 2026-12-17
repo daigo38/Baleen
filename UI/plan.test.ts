@@ -183,3 +183,20 @@ test("detected waste and anomaly signals replace the generic plan label", () => 
   expect(planPage(s, "memory")).toContain("メモリ保持");
   expect(planPage(s, "cpu")).toContain("背景のCPU使用");
 });
+test("surge, stale-hoard, memory-leak and pressure-spike show their own labels", () => {
+  const s = sample();
+  s.plans.storage = [
+    action("inspect", { signal: "surge", owner: "Active", bytes: 2 * GiB }),
+    action("inspect", { signal: "stale-hoard", owner: "LogApp", bytes: 4 * GiB }),
+  ];
+  s.plans.memory = [
+    action("memory", { signal: "memory-leak", owner: "Leaky", bytes: GiB }),
+    action("memory", { signal: "pressure-spike", owner: "Spiky", bytes: GiB }),
+  ];
+  const storage = planPage(s, "storage");
+  expect(storage).toContain("急増を検知");
+  expect(storage).toContain("古いデータの蓄積");
+  const memory = planPage(s, "memory");
+  expect(memory).toContain("メモリの増加傾向");
+  expect(memory).toContain("圧迫直前の急増");
+});

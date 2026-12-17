@@ -19,9 +19,13 @@ export const planMetrics: Metric[] = ["storage", "memory", "cpu"];
 
 const signalLabels: Record<string, string> = {
   growth: "増加を検知",
+  surge: "急増を検知",
+  "stale-hoard": "古いデータの蓄積",
   churn: "繰り返し再生成",
   orphan: "孤立データ",
   "unused-app": "未使用アプリ",
+  "memory-leak": "メモリの増加傾向",
+  "pressure-spike": "圧迫直前の急増",
   "idle-memory": "メモリ保持",
   "background-cpu": "背景のCPU使用",
 };

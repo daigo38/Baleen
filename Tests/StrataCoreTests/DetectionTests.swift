@@ -13,7 +13,8 @@ final class DetectionTests: TempCase {
     private func item(
         owner: String, kind: Kind, bytes: UInt64, path: String? = nil, name: String? = nil,
         cleanup: Cleanup? = nil, source: Classification? = nil, accessed: Int64? = nil,
-        modified: Int64? = nil, lastUse: Int64? = nil
+        modified: Int64? = nil, lastUse: Int64? = nil, partial: Bool = false, errors: UInt32 = 0,
+        idle30: UInt64 = 0
     ) -> StorageItem {
         let target = path ?? folder.appendingPathComponent(owner + "-" + kind.rawValue).path
         var stats = STStats()
@@ -23,9 +24,11 @@ final class DetectionTests: TempCase {
         stats.accessed = accessed ?? (t - 40 * 86400)
         stats.modified = modified ?? (t - 40 * 86400)
         stats.days = 1
+        stats.errors = errors
+        stats.idle30 = idle30
         let bucket = Bucket(
             owner: owner, folder: folder.path, kind: kind, path: target, name: name ?? kind.rawValue,
-            device: 1, cleanup: cleanup, partial: false, identity: FileIdentity(folder.path), source: source)
+            device: 1, cleanup: cleanup, partial: partial, identity: FileIdentity(folder.path), source: source)
         var value = StorageItem(bucket, stats: stats)
         value.lastUse = lastUse
         return value
@@ -42,22 +45,23 @@ final class DetectionTests: TempCase {
     }
 
     private func live(
-        _ at: Int64, rows: [RuntimeRow], pressure: Pressure = .normal
+        _ at: Int64, rows: [RuntimeRow], pressure: Pressure = .normal, free: UInt64 = 20 * GiB
     ) -> LiveSample {
         LiveSample(
             at: at, physical: 24 * GiB, used: 14 * GiB, wired: 3 * GiB, compressed: 4 * GiB, swap: 0,
-            swapOut: 0, pressure: pressure, free: 20 * GiB, total: 512 * GiB, cpu: 10, cores: [10],
+            swapOut: 0, pressure: pressure, free: free, total: 512 * GiB, cpu: 10, cores: [10],
             rows: rows, skipped: 0)
     }
 
     private func make(
         items: [StorageItem] = [], live: LiveSample? = nil, usage: Usage = Usage(),
-        capacity: CapacityHistory = CapacityHistory(), samples: [SamplePoint] = [], events: [Activity] = []
+        capacity: CapacityHistory = CapacityHistory(), samples: [SamplePoint] = [], events: [Activity] = [],
+        evidence: PressureEvidence? = nil, previousScanAt: Int64? = nil
     ) -> [Advice] {
         Advice.make(
             items, live: live, usage: usage, settings: Settings(),
-            evidence: evidenceFor([], guardPoints: [], at: t), events: events, at: t, capacity: capacity,
-            samples: samples)
+            evidence: evidence ?? evidenceFor([], guardPoints: [], at: t), events: events, at: t, capacity: capacity,
+            samples: samples, previousScanAt: previousScanAt)
     }
 
     func testCapacityHistoryKeepsOneRowPerOwnerAndKindPerDayAndPrunesOldDays() throws {
@@ -279,5 +283,328 @@ final class DetectionTests: TempCase {
 
         let brief = Array(history.prefix(6))
         XCTAssertNil(make(live: current, samples: brief).first { $0.signal == "background-cpu" })
+    }
+
+    func testCapacitySnapshotMarksCellsAndDaysPartialOnlyForUnavailableRoots() throws {
+        let partialCache = item(owner: "AppA", kind: .caches, bytes: 2 * GiB, partial: true)
+        let errorLogs = item(owner: "AppB", kind: .logs, bytes: 2 * GiB, errors: 1)
+        let clean = item(owner: "AppC", kind: .caches, bytes: 2 * GiB)
+        var scan = try scan()
+        scan.at = t
+        scan.items = [partialCache, errorLogs, clean]
+        scan.skipped = 5
+        scan.unavailable = []
+        let day = CapacityHistory.snapshot(scan)
+        XCTAssertFalse(day.partial, "A few skipped files no longer invalidate the whole day")
+        let cells = Dictionary(
+            uniqueKeysWithValues: day.cells.map { ($0.owner + "|" + $0.kind, $0) })
+        XCTAssertEqual(cells["AppA|" + Kind.caches.rawValue]?.partial, true)
+        XCTAssertEqual(cells["AppB|" + Kind.logs.rawValue]?.partial, true)
+        XCTAssertEqual(cells["AppC|" + Kind.caches.rawValue]?.partial, false)
+        scan.unavailable = ["/Volumes/Missing"]
+        XCTAssertTrue(CapacityHistory.snapshot(scan).partial, "Only unavailable roots invalidate the whole day")
+    }
+
+    func testCapacityCellDecodesLegacyJSONWithoutPartialFlag() throws {
+        let legacy = Data(#"{"o":"owner","n":"App","k":"キャッシュ","b":1073741824,"d":3}"#.utf8)
+        let cell = try JSONDecoder().decode(CapacityCell.self, from: legacy)
+        XCTAssertFalse(cell.partial)
+        XCTAssertEqual(cell.bytes, 1 * GiB)
+        XCTAssertEqual(cell.days, 3)
+        var marked = cell
+        marked.partial = true
+        let data = try JSONEncoder().encode(marked)
+        let decoded = try JSONDecoder().decode(CapacityCell.self, from: data)
+        XCTAssertTrue(decoded.partial)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["p"] as? Bool, true)
+        XCTAssertEqual(json["o"] as? String, "owner")
+    }
+
+    func testGrowthComparesCleanCellsEvenWhenOtherCellsArePartial() {
+        let cleanKey = "app-clean"
+        let old = CapacityDay(
+            at: t - 10 * 86400,
+            cells: [
+                CapacityCell(ownerKey: cleanKey, owner: "Clean", kind: Kind.caches.rawValue, bytes: GiB),
+                CapacityCell(ownerKey: "other", owner: "Other", kind: Kind.caches.rawValue, bytes: GiB),
+            ])
+        let latest = CapacityDay(
+            at: t,
+            cells: [
+                CapacityCell(ownerKey: cleanKey, owner: "Clean", kind: Kind.caches.rawValue, bytes: 4 * GiB),
+                CapacityCell(
+                    ownerKey: "other", owner: "Other", kind: Kind.caches.rawValue, bytes: 4 * GiB, partial: true),
+            ])
+        let growth = CapacityHistory(days: [old, latest]).growth(at: t)
+        XCTAssertEqual(growth.map(\.ownerKey), [cleanKey])
+
+        let partialBaseline = CapacityDay(
+            at: t - 10 * 86400,
+            cells: [
+                CapacityCell(
+                    ownerKey: cleanKey, owner: "Clean", kind: Kind.caches.rawValue, bytes: GiB, partial: true)
+            ])
+        let latestOnly = CapacityDay(
+            at: t,
+            cells: [CapacityCell(ownerKey: cleanKey, owner: "Clean", kind: Kind.caches.rawValue, bytes: 4 * GiB)])
+        XCTAssertTrue(CapacityHistory(days: [partialBaseline, latestOnly]).growth(at: t).isEmpty)
+    }
+
+    func testSurgeDetectsActiveRunningAppFolderGrowth() {
+        var cache = item(owner: "Active", kind: .caches, bytes: 3 * GiB)
+        cache.delta = Int64(2 * GiB)
+        var usage = Usage()
+        usage.activate("Active", at: t - 60)
+        let running = live(t, rows: [row(owner: "Active", memory: GiB, cpu: 1)])
+        let advice = make(items: [cache], live: running, usage: usage, previousScanAt: t - 3600)
+        let surge = advice.first { $0.signal == "surge" }
+        XCTAssertNotNil(surge, "Running apps are not excluded from surge detection")
+        XCTAssertEqual(surge?.id, "surge-" + cache.id)
+        XCTAssertEqual(surge?.type, .inspect)
+        XCTAssertEqual(surge?.owner, "Active")
+        XCTAssertEqual(surge?.kind, Kind.caches.rawValue)
+        XCTAssertEqual(surge?.itemIDs, [cache.id])
+        XCTAssertEqual(surge?.bytes, 2 * GiB)
+        XCTAssertEqual(surge?.confidence, "中")
+        XCTAssertTrue(surge?.title.contains("急増") == true)
+        XCTAssertTrue(surge?.reason.contains("1.0 GiB") == true)
+        XCTAssertTrue(surge?.reason.contains("3.0 GiB") == true)
+        XCTAssertTrue(surge?.reason.contains("1時間") == true)
+        XCTAssertNil(advice.first { $0.id == "inspect-" + cache.id })
+    }
+
+    func testSurgeRespectsThresholdsAndExclusions() {
+        func surgeFor(
+            owner: String = "Big", kind: Kind = .caches, bytes: UInt64, delta: Int64,
+            partial: Bool = false, errors: UInt32 = 0, cleanup: Cleanup? = nil
+        ) -> Advice? {
+            var value = item(
+                owner: owner, kind: kind, bytes: bytes, cleanup: cleanup, partial: partial, errors: errors)
+            value.delta = delta
+            return Advice.make(
+                [value], live: nil, usage: Usage(), settings: Settings(),
+                evidence: evidenceFor([], guardPoints: [], at: t), at: t
+            ).first { $0.signal == "surge" }
+        }
+        XCTAssertEqual(surgeFor(bytes: 1 * GiB, delta: Int64(1 * GiB))?.confidence, "中")
+        XCTAssertNil(surgeFor(bytes: 512 * MiB, delta: Int64(512 * MiB)))
+        XCTAssertNil(surgeFor(bytes: 5 * GiB, delta: Int64(1 * GiB)), "Under 50% and under 3 GiB absolute jump")
+        XCTAssertEqual(surgeFor(bytes: 13 * GiB, delta: Int64(3 * GiB))?.confidence, "高")
+        XCTAssertNil(surgeFor(bytes: 5 * GiB, delta: Int64(2 * GiB), partial: true))
+        XCTAssertNil(surgeFor(bytes: 5 * GiB, delta: Int64(2 * GiB), errors: 2))
+        XCTAssertNil(
+            surgeFor(
+                owner: "App", kind: .application, bytes: 5 * GiB, delta: Int64(4 * GiB)),
+            "Applications themselves are not treated as surge folders")
+
+        var ignored = item(owner: "Ignored", kind: .caches, bytes: 5 * GiB)
+        ignored.delta = Int64(2 * GiB)
+        var settings = Settings()
+        settings.ignore = [ignored.id]
+        let ignoredAdvice = Advice.make(
+            [ignored], live: nil, usage: Usage(), settings: settings,
+            evidence: evidenceFor([], guardPoints: [], at: t), at: t)
+        XCTAssertNil(ignoredAdvice.first { $0.signal == "surge" })
+
+        let eligible = surgeFor(
+            owner: "Old", kind: .pnpm, bytes: 5 * GiB, delta: Int64(2 * GiB), cleanup: .dependencies)
+        XCTAssertNil(eligible, "Items already eligible for cleanup are left to the cleanup advice")
+    }
+
+    func testSurgeEmitsAtMostTwoLargestAndReplacesGenericHeavyInspect() {
+        func itemWithDelta(_ owner: String, added: UInt64) -> StorageItem {
+            var value = item(owner: owner, kind: .caches, bytes: added + GiB)
+            value.delta = Int64(added)
+            return value
+        }
+        let first = itemWithDelta("One", added: 4 * GiB)
+        let second = itemWithDelta("Two", added: 3 * GiB)
+        let third = itemWithDelta("Three", added: 2 * GiB)
+        let advice = make(items: [third, first, second])
+        let surges = advice.filter { $0.signal == "surge" }
+        XCTAssertEqual(surges.map(\.owner), ["One", "Two"])
+        for surge in surges {
+            for id in surge.itemIDs {
+                XCTAssertNil(advice.first { $0.id == "inspect-" + id })
+            }
+        }
+        let large = item(owner: "Large", kind: .caches, bytes: 5 * GiB)
+        let other = make(items: [large])
+        XCTAssertNotNil(other.first { $0.id == "inspect-" + large.id })
+    }
+
+    func testSurgeDoesNotDuplicateGrowthForSameOwnerAndKind() {
+        var cache = item(owner: "SlowApp", kind: .caches, bytes: 3 * GiB)
+        cache.delta = Int64(2 * GiB)
+        let ownerKey = cache.ownerKey
+        let old = CapacityDay(
+            at: t - 10 * 86400,
+            cells: [CapacityCell(ownerKey: ownerKey, owner: "SlowApp", kind: Kind.caches.rawValue, bytes: GiB, days: 2)])
+        let latest = CapacityDay(
+            at: t,
+            cells: [
+                CapacityCell(
+                    ownerKey: ownerKey, owner: "SlowApp", kind: Kind.caches.rawValue, bytes: 3 * GiB, days: 2)
+            ])
+        var usage = Usage()
+        usage.last["SlowApp"] = t - 40 * 86400
+        let advice = make(items: [cache], usage: usage, capacity: CapacityHistory(days: [old, latest]))
+        let matching = advice.filter {
+            $0.owner == "SlowApp" && $0.kind == Kind.caches.rawValue
+                && ($0.signal == "growth" || $0.signal == "surge")
+        }
+        XCTAssertEqual(matching.count, 1)
+        XCTAssertEqual(matching.first?.signal, "growth")
+    }
+
+    func testStaleHoardDetectsMostlyUntouchedLargeFolder() {
+        let stale = item(owner: "LogApp", kind: .logs, bytes: 5 * GiB, modified: t - 2 * 86400, idle30: 4 * GiB)
+        let advice = make(items: [stale])
+        let hoard = advice.first { $0.signal == "stale-hoard" }
+        XCTAssertNotNil(hoard)
+        XCTAssertEqual(hoard?.id, "stale-hoard-" + stale.id)
+        XCTAssertEqual(hoard?.type, .inspect)
+        XCTAssertEqual(hoard?.owner, "LogApp")
+        XCTAssertEqual(hoard?.kind, Kind.logs.rawValue)
+        XCTAssertEqual(hoard?.itemIDs, [stale.id])
+        XCTAssertEqual(hoard?.bytes, 4 * GiB)
+        XCTAssertEqual(hoard?.confidence, "中")
+        XCTAssertTrue(hoard?.title.contains("古いデータが蓄積") == true)
+        XCTAssertTrue(hoard?.reason.contains("80%") == true)
+        XCTAssertTrue(hoard?.reason.contains("4.0 GiB") == true)
+        XCTAssertNil(advice.first { $0.id == "inspect-" + stale.id })
+
+        let below = item(
+            owner: "LogB", kind: .logs, bytes: 5 * GiB, modified: t - 2 * 86400, idle30: 4 * GiB - 1 * MiB)
+        XCTAssertNil(make(items: [below]).first { $0.signal == "stale-hoard" })
+
+        let small = item(owner: "LogC", kind: .logs, bytes: 1536 * MiB, idle30: 1400 * MiB)
+        XCTAssertNil(make(items: [small]).first { $0.signal == "stale-hoard" })
+
+        let eligibleStale = item(
+            owner: "Eligible", kind: .logs, bytes: 5 * GiB, cleanup: .cache, accessed: t - 40 * 86400,
+            modified: t - 40 * 86400, idle30: 4 * GiB)
+        XCTAssertNil(make(items: [eligibleStale]).first { $0.signal == "stale-hoard" })
+
+        var surged = item(
+            owner: "Cache", kind: .caches, bytes: 6 * GiB, modified: t - 2 * 86400, idle30: 5 * GiB)
+        surged.delta = Int64(4 * GiB)
+        let surgedAdvice = make(items: [surged])
+        XCTAssertNotNil(surgedAdvice.first { $0.signal == "surge" })
+        XCTAssertNil(surgedAdvice.first { $0.signal == "stale-hoard" })
+    }
+
+    func testMemoryLeakDetectsSustainedMonotonicIncrease() {
+        let owner = "Leaky"
+        let count = 25
+        let spacing: Int64 = 480
+        let start = t - Int64(count - 1) * spacing
+        var samples: [SamplePoint] = []
+        for index in 0..<count {
+            let when = start + Int64(index) * spacing
+            let memory = 2 * GiB + UInt64(index) * (2 * GiB / UInt64(count - 1))
+            samples.append(
+                SamplePoint(live(when, rows: [row(owner: owner, memory: memory, cpu: 2.0)])))
+        }
+        let currentMemory = samples.last?.memoryTop[owner] ?? 0
+        let current = live(t, rows: [row(owner: owner, memory: currentMemory, cpu: 2.0)])
+        let advice = make(live: current, samples: samples)
+        let leak = advice.first { $0.signal == "memory-leak" }
+        XCTAssertNotNil(leak)
+        XCTAssertEqual(leak?.id, "memory-leak-" + key(owner))
+        XCTAssertEqual(leak?.type, .memory)
+        XCTAssertEqual(leak?.owner, owner)
+        XCTAssertEqual(leak?.confidence, "中")
+        XCTAssertTrue((leak?.bytes ?? 0) >= 512 * MiB)
+        XCTAssertTrue(leak?.title.contains("メモリ使用量が増え続けています") == true)
+        XCTAssertTrue(leak?.reason.contains("1時間あたり約") == true)
+        XCTAssertTrue(leak?.reason.contains("解放されていません") == true)
+    }
+
+    func testMemoryLeakIgnoresSpikeThenRelease() {
+        let owner = "Spiky"
+        let count = 25
+        let spacing: Int64 = 480
+        let start = t - Int64(count - 1) * spacing
+        var samples: [SamplePoint] = []
+        for index in 0..<count {
+            let when = start + Int64(index) * spacing
+            let memory: UInt64 = (12..<19).contains(index) ? 8 * GiB : 2 * GiB
+            samples.append(
+                SamplePoint(live(when, rows: [row(owner: owner, memory: memory, cpu: 2.0)])))
+        }
+        let current = live(t, rows: [row(owner: owner, memory: 2 * GiB, cpu: 2.0)])
+        XCTAssertNil(make(live: current, samples: samples).first { $0.signal == "memory-leak" })
+    }
+
+    func testPressureSpikeDetectsJumpBeforeWarningAndReplacesPressureAdvice() {
+        let owner = "Spiky"
+        func point(_ when: Int64, _ pressure: Pressure, _ memory: UInt64) -> SamplePoint {
+            SamplePoint(live(when, rows: [row(owner: owner, memory: memory, cpu: 2.0)], pressure: pressure))
+        }
+        let transition = t - 600
+        let samples = [
+            point(transition - 600, .normal, 2 * GiB),
+            point(transition - 300, .normal, 2 * GiB),
+            point(transition - 60, .normal, 2 * GiB),
+            point(transition, .warning, 5 * GiB),
+            point(transition + 60, .warning, 5 * GiB + 512 * MiB),
+        ]
+        let current = live(t, rows: [row(owner: owner, memory: 5 * GiB, cpu: 2.0)], pressure: .warning)
+        let evidence = PressureEvidence(points: samples, source: "Strata", now: t)
+        XCTAssertEqual(evidence.groups.first?.owner, owner)
+        let advice = make(live: current, samples: samples, evidence: evidence)
+        let spike = advice.first { $0.signal == "pressure-spike" }
+        XCTAssertNotNil(spike)
+        XCTAssertEqual(spike?.id, "pressure-spike-" + key(owner))
+        XCTAssertEqual(spike?.type, .memory)
+        XCTAssertEqual(spike?.owner, owner)
+        XCTAssertEqual(spike?.bytes, 3 * GiB + 512 * MiB)
+        XCTAssertEqual(spike?.confidence, "中")
+        XCTAssertTrue(spike?.title.contains("メモリ圧迫の直前に急増") == true)
+        XCTAssertTrue(spike?.reason.contains("検知 1 回") == true)
+        XCTAssertNil(advice.first { $0.id == "pressure" }, "pressure-spike replaces the generic pressure card")
+    }
+
+    func testPressureSpikeIgnoresFlatHighUsageAndSmallJump() {
+        let owner = "Flat"
+        func point(_ when: Int64, _ pressure: Pressure, _ memory: UInt64) -> SamplePoint {
+            SamplePoint(live(when, rows: [row(owner: owner, memory: memory, cpu: 2.0)], pressure: pressure))
+        }
+        let flat = (0..<6).map { index in
+            point(t - Int64(6 - index) * 60, .warning, 4 * GiB)
+        }
+        let current = live(t, rows: [row(owner: owner, memory: 4 * GiB, cpu: 2.0)], pressure: .warning)
+        XCTAssertNil(make(live: current, samples: flat).first { $0.signal == "pressure-spike" })
+
+        let smallJump = [
+            point(t - 300, .normal, 4 * GiB),
+            point(t - 180, .normal, 4 * GiB),
+            point(t - 60, .normal, 4 * GiB),
+            point(t, .warning, 4 * GiB),
+            point(t + 60, .warning, 4 * GiB + 100 * MiB),
+        ]
+        XCTAssertNil(make(live: current, samples: smallJump).first { $0.signal == "pressure-spike" })
+    }
+
+    func testAutoScanTriggerHandlesDailyAndStorageRule() {
+        XCTAssertEqual(
+            autoScanTrigger(
+                at: t, scanAt: t - 86400, lastScanRequest: t - 3600, hasStorageRule: false, intervalMinutes: 60),
+            .daily)
+        XCTAssertNil(
+            autoScanTrigger(
+                at: t, scanAt: t - 86399, lastScanRequest: t - 3600, hasStorageRule: false, intervalMinutes: 60))
+        XCTAssertNil(
+            autoScanTrigger(
+                at: t, scanAt: t - 86400, lastScanRequest: t - 3599, hasStorageRule: false, intervalMinutes: 60))
+        XCTAssertNil(
+            autoScanTrigger(
+                at: t, scanAt: nil, lastScanRequest: 0, hasStorageRule: false, intervalMinutes: 60))
+        XCTAssertEqual(
+            autoScanTrigger(
+                at: t, scanAt: t - 7200, lastScanRequest: t - 3600, hasStorageRule: true, intervalMinutes: 30),
+            .storageRule)
     }
 }
