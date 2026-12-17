@@ -179,6 +179,18 @@ impl App {
                         .map(str::to_string);
                     self.export(format, ids_opt, axes_opt, tokens_opt, metric_opt, plan)?;
                 }
+                "copy" => {
+                    let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
+                    if text.is_empty() || text.chars().count() > 8192 {
+                        return Err(Failure::new("コピーする内容を確認してください。"));
+                    }
+                    let mut clipboard = arboard::Clipboard::new()
+                        .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
+                    clipboard
+                        .set_text(text.to_string())
+                        .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
+                    self.emit("message", "コマンドをコピーしました。".to_string());
+                }
                 "setting" => self.update_setting(&id, obj.get("value"))?,
                 "add-folder" => self.add_folder(),
                 "rule" => {

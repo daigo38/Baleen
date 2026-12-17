@@ -1,12 +1,12 @@
 use crate::actions::Activity;
 use crate::app_request::AppRequest;
 use crate::detection::{
-    churn_advice, growth_advice, orphan_advice, runtime_advice, stale_hoard_advice, surge_advice,
-    unused_app_advice, CapacityHistory,
+    churn_advice, growth_advice, orphan_advice, package_store_advice, runtime_advice,
+    simulator_advice, stale_hoard_advice, surge_advice, unused_app_advice, CapacityHistory,
 };
 use crate::live::{LiveSample, Pressure, RuntimeRow, SamplePoint, Usage};
 use crate::local::{number, LocalStore, GIB, MIB};
-use crate::storage::{Cleanup, Kind, Settings, StorageItem};
+use crate::storage::{Cleanup, Kind, Settings, StorageItem, Volume};
 use crate::Failure;
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Serialize};
@@ -246,6 +246,23 @@ impl AdviceAction {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedRule {
+    pub trigger: RuleTrigger,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub action: RuleAction,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_min_age_days: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Advice {
     pub id: String,
@@ -269,6 +286,22 @@ pub struct Advice {
     pub signal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<String>,
+    #[serde(rename = "suggestedRule", skip_serializing_if = "Option::is_none")]
+    pub suggested_rule: Option<SuggestedRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tradeoff: Option<String>,
+    #[serde(rename = "sourceUrl", skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(rename = "sourceLabel", skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strategic: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Advice {
@@ -292,6 +325,12 @@ impl Advice {
             pid: None,
             signal: None,
             confidence: None,
+            suggested_rule: None,
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         }
     }
 
@@ -331,6 +370,35 @@ impl Advice {
         samples: &[SamplePoint],
         previous_scan_at: Option<i64>,
     ) -> Vec<Advice> {
+        Self::make_with_volumes(
+            items,
+            live,
+            usage,
+            settings,
+            evidence,
+            events,
+            at,
+            capacity,
+            samples,
+            previous_scan_at,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_with_volumes(
+        items: &[StorageItem],
+        live: Option<&LiveSample>,
+        usage: &Usage,
+        settings: &Settings,
+        evidence: &PressureEvidence,
+        events: &[Activity],
+        at: i64,
+        capacity: &CapacityHistory,
+        samples: &[SamplePoint],
+        previous_scan_at: Option<i64>,
+        volumes: &[Volume],
+    ) -> Vec<Advice> {
         let ignored: AHashSet<String> = settings.ignore.iter().cloned().collect();
         let running: AHashSet<String> = live
             .map(|sample| sample.rows.iter().map(|row| row.owner.clone()).collect())
@@ -348,7 +416,6 @@ impl Advice {
                     .collect()
             })
             .unwrap_or_default();
-        let mut result: Vec<Advice> = Vec::new();
         let age = settings.age;
         let (churn, churn_paths) = churn_advice(items, events, &ignored, at);
         // A cache that keeps returning benefits more from a retention rule than repeated cleanups.
@@ -409,50 +476,96 @@ impl Advice {
                     && !LocalStore::protects(&item.path)
             })
             .collect();
-        let mut by_kind: AHashMap<String, Vec<&StorageItem>> = AHashMap::new();
+        let mut storage_advice: Vec<Advice> = Vec::new();
+        let mut groups: AHashMap<&'static str, Vec<&StorageItem>> = AHashMap::new();
         for item in &eligible {
-            by_kind
-                .entry(item.kind.as_str().to_string())
-                .or_default()
-                .push(*item);
+            let group = match item.cleanup {
+                Some(Cleanup::Cache) => "cache",
+                Some(Cleanup::Dependencies) | Some(Cleanup::Build) | Some(Cleanup::Derived) => {
+                    "workspace"
+                }
+                None => continue,
+            };
+            groups.entry(group).or_default().push(*item);
         }
-        for (category, candidates) in &by_kind {
+        for (group, mut candidates) in groups {
+            candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+            let primary = candidates[0];
             let bytes: u64 = candidates.iter().map(|item| item.bytes).sum();
             let count = candidates.len();
-            let name = if count == 1 {
-                format!(
-                    "{} の {}",
-                    candidates[0].owner, candidates[0].name
+            let (id, title, next, label) = if group == "workspace" {
+                let title = if count == 1 {
+                    format!("{} の {} を整理", primary.owner, primary.name)
+                } else {
+                    format!("休眠プロジェクトの依存・ビルド（{count} 件）を整理")
+                };
+                let next = match primary.cleanup {
+                    Some(Cleanup::Dependencies) => {
+                        "再開時に依存パッケージを入れ直します。使う予定のあるプロジェクトは残してください。"
+                    }
+                    _ => "次回のビルドで再生成します。古い出力の増加をルールで監視できます。",
+                };
+                (
+                    "clean-workspace".to_string(),
+                    title,
+                    next.to_string(),
+                    "古い成果物を定期整理",
                 )
             } else {
-                format!("{category} の {count} 件")
-            };
-            let action = candidates.first().and_then(|item| item.cleanup);
-            let next = match action {
-                Some(Cleanup::Dependencies) => {
-                    "再開時に依存パッケージを入れ直します。使う予定のあるプロジェクトは残してください。"
-                }
-                Some(Cleanup::Cache) => {
+                let title = if count == 1 {
+                    format!("{} の {} を整理", primary.owner, primary.name)
+                } else {
+                    format!("再生成できる古いキャッシュ（{count} 件）を整理")
+                };
+                (
+                    "clean-cache".to_string(),
+                    title,
                     "次回の利用時にキャッシュを作り直します。同じ種類の増加を監視できます。"
-                }
-                _ => "次回のビルドで再生成します。古い出力の増加をルールで監視できます。",
+                        .to_string(),
+                    "古いキャッシュを定期整理",
+                )
             };
-            result.push(Advice {
-                id: format!("clean-{category}"),
+            let mut reason = format!("ファイルの最終参照・更新から {age} 日以上経過しています。");
+            if count > 1 {
+                let top = candidates
+                    .iter()
+                    .take(3)
+                    .map(|item| format!("{} {}", item.owner, number(item.bytes)))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                reason.push_str(&format!("主な内訳は {top} です。"));
+            }
+            storage_advice.push(Advice {
+                id,
                 action: AdviceAction::Storage,
-                title: format!("{name} を整理"),
-                reason: format!("ファイルの最終参照・更新から {age} 日以上経過しています。"),
-                next: next.to_string(),
+                title,
+                reason,
+                next,
                 owner: None,
-                kind: Some(category.clone()),
+                kind: Some(primary.kind.as_str().to_string()),
                 item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
                 bytes: Some(bytes),
                 pid: None,
                 signal: None,
                 confidence: None,
+                suggested_rule: Some(SuggestedRule {
+                    trigger: RuleTrigger::Schedule,
+                    target: String::new(),
+                    owner: None,
+                    action: RuleAction::Trash,
+                    label: label.to_string(),
+                    threshold: None,
+                    window_minutes: None,
+                    action_min_age_days: Some(age),
+                }),
+                command: None,
+                tradeoff: None,
+                source_url: None,
+                source_label: None,
+                strategic: false,
             });
         }
-        result.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
+        storage_advice.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
         let again = rebuilt
             .iter()
             .copied()
@@ -462,39 +575,45 @@ impl Advice {
                 Some(current) if item.bytes > current.bytes => Some(item),
                 Some(current) => Some(current),
             });
+        let mut inspect_advice: Vec<Advice> = Vec::new();
         if let Some(again) = again {
             if let Some(event) = previous.get(&again.path) {
-                    let days = ((at - event.at) / 86400).max(0);
-                    let period = if days == 0 {
-                        "24時間以内".to_string()
-                    } else {
-                        format!("{days}日")
-                    };
-                    let tip = if again.cleanup == Some(Cleanup::Dependencies) {
-                        "使っている依存パッケージは残し、プロジェクト全体の増加を監視します。"
-                    } else {
-                        "定期的に使うデータは残し、保存期間や容量の上限を設定してください。"
-                    };
-                    result.push(Advice {
-                        id: format!("again-{}", again.id),
-                        action: AdviceAction::Inspect,
-                        title: format!("{} の {} が再作成されています", again.owner, again.name),
-                        reason: format!(
-                            "前回の整理から{period}で、同じ場所に {} のデータがあります。",
-                            number(again.bytes)
-                        ),
-                        next: tip.to_string(),
-                        owner: Some(again.owner.clone()),
-                        kind: Some(again.kind.as_str().to_string()),
-                        item_ids: vec![again.id.clone()],
-                        bytes: Some(again.bytes),
-                        pid: None,
-                        signal: None,
-                        confidence: None,
-                    });
+                let days = ((at - event.at) / 86400).max(0);
+                let period = if days == 0 {
+                    "24時間以内".to_string()
+                } else {
+                    format!("{days}日")
+                };
+                let tip = if again.cleanup == Some(Cleanup::Dependencies) {
+                    "使っている依存パッケージは残し、プロジェクト全体の増加を監視します。"
+                } else {
+                    "定期的に使うデータは残し、保存期間や容量の上限を設定してください。"
+                };
+                inspect_advice.push(Advice {
+                    id: format!("again-{}", again.id),
+                    action: AdviceAction::Inspect,
+                    title: format!("{} の {} が再作成されています", again.owner, again.name),
+                    reason: format!(
+                        "前回の整理から{period}で、同じ場所に {} のデータがあります。",
+                        number(again.bytes)
+                    ),
+                    next: tip.to_string(),
+                    owner: Some(again.owner.clone()),
+                    kind: Some(again.kind.as_str().to_string()),
+                    item_ids: vec![again.id.clone()],
+                    bytes: Some(again.bytes),
+                    pid: None,
+                    signal: None,
+                    confidence: None,
+                    suggested_rule: None,
+                    command: None,
+                    tradeoff: None,
+                    source_url: None,
+                    source_label: None,
+                    strategic: false,
+                });
             }
         }
-        let mut seen_kinds: AHashSet<Kind> = AHashSet::new();
         let eligible_ids: AHashSet<String> = eligible.iter().map(|item| item.id.clone()).collect();
         let growth = growth_advice(
             items,
@@ -531,6 +650,10 @@ impl Advice {
             ))
         })
         .collect();
+        let growth_ids: AHashSet<String> = growth
+            .iter()
+            .flat_map(|advice| advice.item_ids.iter().cloned())
+            .collect();
         let surge_ids: AHashSet<String> = surge
             .iter()
             .flat_map(|advice| advice.item_ids.iter().cloned())
@@ -540,87 +663,37 @@ impl Advice {
             .flat_map(|advice| advice.item_ids.iter().cloned())
             .collect();
         let mut excluded_ids: AHashSet<String> = returned.clone();
+        excluded_ids.extend(growth_ids.iter().cloned());
         excluded_ids.extend(churn_ids.iter().cloned());
         excluded_ids.extend(surge_ids.iter().cloned());
-        let stale_hoard = stale_hoard_advice(
-            items,
-            &ignored,
-            &eligible_ids,
-            &excluded_ids,
-            at,
-        );
-        let mut surfaced_ids: AHashSet<String> = surge_ids.clone();
-        surfaced_ids.extend(
-            stale_hoard
-                .iter()
-                .flat_map(|advice| advice.item_ids.iter().cloned()),
-        );
-        let mut sorted_items: Vec<&StorageItem> = items.iter().collect();
-        sorted_items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-        for heavy in sorted_items {
-            if heavy.bytes < 3 * GIB
-                || ignored.contains(&heavy.id)
-                || returned.contains(&heavy.id)
-                || surfaced_ids.contains(&heavy.id)
-                || ![
-                    Kind::BUILDS,
-                    Kind::CACHES,
-                    Kind::LOGS,
-                    Kind::MEDIA,
-                    Kind::ARCHIVES,
-                    Kind::PACKAGES,
-                    Kind::VIRTUAL,
-                ]
-                .iter()
-                .any(|kind| kind == &heavy.kind)
-                || eligible_ids.contains(&heavy.id)
-                || !seen_kinds.insert(heavy.kind.clone())
-            {
-                continue;
-            }
-            let reason = if let Some(amounts) = &heavy.inactive_bytes {
-                if amounts.at_least30d > 0 {
-                    format!(
-                        "全 {} のうち、30日以上参照も更新もないファイルは {} です。",
-                        number(heavy.bytes),
-                        number(amounts.at_least30d)
-                    )
-                } else {
-                    "30日以上参照も更新もないファイルは見つかりません。容量だけで整理を決めず、利用状況を確認してください。"
-                        .to_string()
-                }
-            } else {
-                "ファイルの最終参照日と更新日を確認してください。".to_string()
-            };
-            let next = if heavy.kind == Kind::LOGS {
-                "出力元にログの保存期間を設定し、このプロジェクトのログ容量を監視できます。"
-            } else if heavy.kind == Kind::BUILDS {
-                "作業中の成果物を残し、次回からビルド出力の増加を監視できます。"
-            } else if heavy.kind == Kind::CACHES {
-                "関連アプリのキャッシュ設定で上限を確認し、使用中のデータは残してください。"
-            } else if heavy.kind == Kind::ARCHIVES || heavy.kind == Kind::MEDIA {
-                "元データの有無を確認し、必要なファイルは別の保存先に保管してください。"
-            } else {
-                "内訳を確認し、増加を検知するルールを設定できます。"
-            };
-            result.push(Advice {
-                id: format!("inspect-{}", heavy.id),
-                action: AdviceAction::Inspect,
-                title: format!("{} の {} を確認", heavy.owner, heavy.name),
-                reason,
-                next: next.to_string(),
-                owner: Some(heavy.owner.clone()),
-                kind: Some(heavy.kind.as_str().to_string()),
-                item_ids: vec![heavy.id.clone()],
-                bytes: Some(heavy.bytes),
-                pid: None,
-                signal: None,
-                confidence: None,
-            });
-            if seen_kinds.len() == 2 {
-                break;
-            }
-        }
+        let package_store = package_store_advice(items, &ignored, &eligible_ids, &excluded_ids);
+        let package_ids: AHashSet<String> = package_store
+            .iter()
+            .flat_map(|advice| advice.item_ids.iter().cloned())
+            .collect();
+        excluded_ids.extend(package_ids.iter().cloned());
+        let simulators = simulator_advice(items, &ignored, &eligible_ids, &excluded_ids);
+        let simulator_ids: AHashSet<String> = simulators
+            .iter()
+            .flat_map(|advice| advice.item_ids.iter().cloned())
+            .collect();
+        excluded_ids.extend(simulator_ids.iter().cloned());
+        let stale_hoard =
+            stale_hoard_advice(items, &ignored, &eligible_ids, &excluded_ids, at);
+        inspect_advice.extend(growth);
+        inspect_advice.extend(surge);
+        inspect_advice.extend(package_store);
+        inspect_advice.extend(simulators);
+        inspect_advice.extend(stale_hoard);
+        inspect_advice.extend(churn);
+        inspect_advice.extend(orphan_advice(items, live, usage, &ignored, at));
+        inspect_advice.extend(unused_app_advice(items, live, usage, &ignored, at));
+        inspect_advice.sort_by(|a, b| {
+            inspect_priority(a)
+                .cmp(&inspect_priority(b))
+                .then_with(|| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)))
+        });
+        let mut free_advice: Vec<Advice> = Vec::new();
         if let Some(live) = live {
             if live.total > 0 && live.free <= live.total / 20 {
                 let mut reason = format!(
@@ -635,118 +708,54 @@ impl Advice {
                         ));
                     }
                 }
-                result.push(Advice::new(
+                let mut advice = Advice::new(
                     "disk-free",
                     AdviceAction::Free,
-                    "空き容量の低下を監視",
+                    "空き容量を回復し、スナップショットと急減を確認する",
                     reason,
-                    "スワップの推移と増えた項目を確認し、余裕があるうちに気づける通知を設定します。",
-                ));
-            }
-        }
-        result.extend(growth);
-        result.extend(surge);
-        result.extend(stale_hoard);
-        result.extend(churn);
-        result.extend(orphan_advice(items, live, usage, &ignored, at));
-        result.extend(unused_app_advice(items, live, usage, &ignored, at));
-        let historical = evidence
-            .groups
-            .first()
-            .and_then(|group| group.difference().map(|diff| (group, diff)))
-            .filter(|(_, diff)| *diff >= 256 * MIB as i64);
-        if let Some((group, diff)) = historical {
-            let action = if group.owner == "Simulator" {
-                "検証が終わった端末を確認し、同時起動する端末を減らします。"
-            } else if group.owner == "Google Chrome" {
-                "タスクマネージャでメモリを多く使うタブを確認し、不要なタブを閉じます。"
-            } else {
-                "作業を保存し、今は使っていないプロセスの終了を検討してください。"
-            };
-            result.push(Advice {
-                id: "pressure".to_string(),
-                action: AdviceAction::Memory,
-                title: format!("{} のメモリ使用量を確認", group.owner),
-                reason: format!(
-                    "過去24時間の警告・危険時は正常時より中央値が {} 高く、最大 {} でした。",
-                    number(diff as u64),
-                    number(group.peak)
-                ),
-                next: action.to_string(),
-                owner: Some(group.owner.clone()),
-                kind: None,
-                item_ids: Vec::new(),
-                bytes: None,
-                pid: None,
-                signal: None,
-                confidence: None,
-            });
-        } else if let Some(live) = live {
-            if matches!(live.pressure, Pressure::Warning | Pressure::Critical) {
-                if let Some((key, value)) = live
-                    .group_memory()
-                    .into_iter()
-                    .max_by(|a, b| a.1.cmp(&b.1))
-                {
-                    result.push(Advice {
-                        id: "pressure".to_string(),
-                        action: AdviceAction::Memory,
-                        title: format!("{key} のメモリ使用量を確認"),
-                        reason: format!(
-                            "メモリプレッシャーが上がっています。現在の推定使用量は {} です。",
-                            number(value)
-                        ),
-                        next: "重い処理の追加を待ち、不要なアプリを通常の手順で終了します。"
-                            .to_string(),
-                        owner: Some(key),
-                        kind: None,
-                        item_ids: Vec::new(),
-                        bytes: None,
-                        pid: None,
-                        signal: None,
-                        confidence: None,
-                    });
-                }
+                    "ローカルスナップショットと増えた項目を確認し、余裕があるうちに気づける通知を設定します。",
+                );
+                advice.command = Some("tmutil listlocalsnapshots /".to_string());
+                advice.suggested_rule = Some(SuggestedRule {
+                    trigger: RuleTrigger::FreeDelta,
+                    target: String::new(),
+                    owner: None,
+                    action: RuleAction::Notify,
+                    label: "空き容量の急減を監視".to_string(),
+                    threshold: Some(5.0),
+                    window_minutes: Some(60),
+                    action_min_age_days: None,
+                });
+                free_advice.push(advice);
             }
         }
         let runtime = runtime_advice(items, live, usage, samples, at);
-        let spike_owners: AHashSet<String> = runtime
+        let runtime_memory_owners: AHashSet<String> = runtime
             .iter()
-            .filter(|advice| advice.signal.as_deref() == Some("pressure-spike"))
+            .filter(|advice| advice.action == AdviceAction::Memory)
             .filter_map(|advice| advice.owner.clone())
             .collect();
-        if !spike_owners.is_empty() {
-            result.retain(|advice| {
-                !(advice.id == "pressure"
-                    && advice
-                        .owner
-                        .as_ref()
-                        .map(|owner| spike_owners.contains(owner))
-                        .unwrap_or(false))
-            });
-        }
-        let existing: AHashSet<String> = result
+        let mut memory_advice: Vec<Advice> = runtime
             .iter()
-            .map(|advice| {
-                format!(
-                    "{}|{}",
-                    advice.action.as_str(),
-                    advice.owner.clone().unwrap_or_default()
-                )
-            })
+            .filter(|advice| advice.action == AdviceAction::Memory)
+            .cloned()
             .collect();
-        result.extend(runtime.into_iter().filter(|advice| {
-            !existing.contains(&format!(
-                "{}|{}",
-                advice.action.as_str(),
-                advice.owner.clone().unwrap_or_default()
-            ))
-        }));
+        if let Some(pressure) = pressure_advice(live, evidence, &runtime_memory_owners) {
+            memory_advice.push(pressure);
+        }
+        let mut cpu_advice: Vec<Advice> = runtime
+            .into_iter()
+            .filter(|advice| advice.action == AdviceAction::Cpu)
+            .collect();
         if let Some(live) = live {
             let process = live
                 .rows
                 .iter()
-                .filter(|row| row.adjustable && !row.limited)
+                .filter(|row| {
+                    row.adjustable
+                        && !row.limited
+                        && usage.last.get(&row.owner).copied().unwrap_or(0) < at - 60
+                })
                 .fold(None, |best: Option<&RuntimeRow>, row| match best {
                     None => Some(row),
                     Some(current) => {
@@ -759,13 +768,12 @@ impl Advice {
                 });
             if let Some(process) = process {
                 if let Some(cpu) = process.cpu {
-                    if cpu >= 4.0
-                        && !result.iter().any(|advice| {
-                            advice.action == AdviceAction::Cpu
-                                && advice.owner.as_deref() == Some(process.owner.as_str())
+                    if cpu >= 10.0
+                        && !cpu_advice.iter().any(|advice| {
+                            advice.owner.as_deref() == Some(process.owner.as_str())
                         })
                     {
-                        result.push(Advice {
+                        cpu_advice.push(Advice {
                             id: "load".to_string(),
                             action: AdviceAction::Cpu,
                             title: format!("{} の負荷を確認", process.owner),
@@ -782,13 +790,181 @@ impl Advice {
                             pid: Some(process.pid),
                             signal: None,
                             confidence: None,
+                            suggested_rule: Some(SuggestedRule {
+                                trigger: RuleTrigger::Cpu,
+                                target: process.owner.clone(),
+                                owner: None,
+                                action: RuleAction::Throttle,
+                                label: "高負荷を自動制限".to_string(),
+                                threshold: Some(10.0),
+                                window_minutes: None,
+                                action_min_age_days: None,
+                            }),
+                            command: None,
+                            tradeoff: None,
+                            source_url: None,
+                            source_label: None,
+                            strategic: false,
                         });
                     }
                 }
             }
         }
+        let mut result = Vec::new();
+        result.extend(storage_advice);
+        result.extend(inspect_advice);
+        result.extend(crate::playbooks::strategic_advice(items, live, volumes));
+        result.extend(free_advice);
+        result.extend(memory_advice);
+        result.extend(cpu_advice);
+        crate::playbooks::enrich_or_add_playbooks(&mut result, items, live);
         result
     }
+}
+
+fn inspect_priority(advice: &Advice) -> u8 {
+    match advice.signal.as_deref() {
+        Some("churn") | Some("surge") | Some("growth") => 0,
+        Some(_) => 1,
+        None => 2,
+    }
+}
+
+fn pressure_advice(
+    live: Option<&LiveSample>,
+    evidence: &PressureEvidence,
+    skipped_owners: &AHashSet<String>,
+) -> Option<Advice> {
+    let rows_for = |owner: &str| -> Vec<&RuntimeRow> {
+        live.map(|sample| {
+            sample
+                .rows
+                .iter()
+                .filter(|row| row.owner == owner)
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let guidance = |owner: &str| -> &'static str {
+        if owner == "Simulator" {
+            "検証が終わった端末を確認し、同時起動する端末を減らします。"
+        } else if owner == "Google Chrome" {
+            "Chrome のタスクマネージャで重いタブや拡張機能を確認し、不要なものだけ閉じます。"
+        } else {
+            "作業を保存し、使っていないプロセスの終了を検討してください。"
+        }
+    };
+    let historical = evidence
+        .groups
+        .first()
+        .and_then(|group| group.difference().map(|diff| (group, diff)))
+        .filter(|(_, diff)| *diff >= 256 * MIB as i64);
+    if let Some((group, diff)) = historical {
+        if skipped_owners.contains(&group.owner) {
+            return None;
+        }
+        let rows = rows_for(&group.owner);
+        let context = if rows.is_empty() {
+            String::new()
+        } else {
+            let footprint: u64 = rows.iter().map(|row| row.memory).sum();
+            format!(
+                " 現在 {} プロセスが {} を使用しています。",
+                rows.len(),
+                number(footprint)
+            )
+        };
+        let owner = group.owner.clone();
+        return Some(Advice {
+            id: "pressure".to_string(),
+            action: AdviceAction::Memory,
+            title: format!("{} のメモリ使用量を確認", owner),
+            reason: format!(
+                "過去24時間の警告・危険時は正常時より中央値が {} 高く、最大 {} でした。{}",
+                number(diff as u64),
+                number(group.peak),
+                context
+            ),
+            next: guidance(&owner).to_string(),
+            owner: Some(owner.clone()),
+            kind: None,
+            item_ids: Vec::new(),
+            bytes: None,
+            pid: None,
+            signal: None,
+            confidence: None,
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::MemoryDelta,
+                target: owner,
+                owner: None,
+                action: RuleAction::Notify,
+                label: "メモリ急増を監視".to_string(),
+                threshold: Some(2.0),
+                window_minutes: Some(30),
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
+        });
+    }
+    let live = live?;
+    if !matches!(live.pressure, Pressure::Warning | Pressure::Critical) {
+        return None;
+    }
+    let (owner, value) = live
+        .group_memory()
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1))?;
+    if skipped_owners.contains(&owner) {
+        return None;
+    }
+    let rows = rows_for(&owner);
+    let context = if rows.is_empty() {
+        String::new()
+    } else {
+        let footprint: u64 = rows.iter().map(|row| row.memory).sum();
+        format!(
+            " 現在 {} プロセスが {} を使用しています。",
+            rows.len(),
+            number(footprint)
+        )
+    };
+    Some(Advice {
+        id: "pressure".to_string(),
+        action: AdviceAction::Memory,
+        title: format!("{} のメモリ使用量を確認", owner),
+        reason: format!(
+            "メモリプレッシャーが上がっています。現在の推定使用量は {} です。{}",
+            number(value),
+            context
+        ),
+        next: guidance(&owner).to_string(),
+        owner: Some(owner.clone()),
+        kind: None,
+        item_ids: Vec::new(),
+        bytes: None,
+        pid: None,
+        signal: None,
+        confidence: None,
+        suggested_rule: Some(SuggestedRule {
+            trigger: RuleTrigger::MemoryDelta,
+            target: owner,
+            owner: None,
+            action: RuleAction::Notify,
+            label: "メモリ急増を監視".to_string(),
+            threshold: Some(2.0),
+            window_minutes: Some(30),
+            action_min_age_days: None,
+        }),
+        command: None,
+        tradeoff: None,
+        source_url: None,
+        source_label: None,
+        strategic: false,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

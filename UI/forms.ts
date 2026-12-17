@@ -1,7 +1,16 @@
 import { attrs, button, chip, esc, icon, badge, pressureLabel } from "./visual";
 import { axisOptions, defaultPins, dimensionNames, GiB, size, total } from "./model";
 import { optionList, settingLine } from "./pages";
-import type { DataItem, Rule, RuleAction, ScheduleKind, Snapshot, Trigger, ViewState } from "./schema";
+import type {
+  DataItem,
+  Rule,
+  RuleAction,
+  ScheduleKind,
+  Snapshot,
+  SuggestedRule,
+  Trigger,
+  ViewState,
+} from "./schema";
 import type { Sheet } from "./details";
 import { note } from "./details";
 
@@ -132,6 +141,54 @@ export function initialRule(
     rule.intervalMinutes = 60;
   }
   if (action === "trash") rule.actionMinAgeDays = 7;
+  return rule;
+}
+export function ruleFromSuggested(suggested: SuggestedRule, items: DataItem[]): Rule {
+  const t = suggested.trigger;
+  const kindTrigger = t === "storage" || t === "storageDelta";
+  const appTrigger = t === "cpu" || t === "memoryDelta";
+  const target = kindTrigger || appTrigger ? suggested.target : "";
+  const owner = kindTrigger ? suggested.owner : undefined;
+  const rule = initialRule(t, target, items, owner, suggested.action);
+  rule.trigger = t;
+  rule.action = suggested.action;
+  if (suggested.threshold !== undefined) rule.threshold = suggested.threshold;
+  if (suggested.windowMinutes !== undefined) rule.windowMinutes = suggested.windowMinutes;
+  if (kindTrigger) {
+    rule.target = suggested.target;
+    rule.storageOwner = suggested.owner || undefined;
+  } else if (appTrigger) {
+    rule.target = suggested.target;
+    rule.storageOwner = undefined;
+  } else {
+    rule.target = "";
+    rule.storageOwner = undefined;
+  }
+  rule.actionTarget = undefined;
+  rule.actionOwner = undefined;
+  rule.actionOwnerID = undefined;
+  rule.actionMinAgeDays = undefined;
+  if (suggested.action === "trash") {
+    rule.actionMinAgeDays = suggested.actionMinAgeDays ?? 30;
+    if (!kindTrigger) {
+      if (suggested.target) rule.actionTarget = suggested.target;
+      if (suggested.owner) rule.actionOwner = suggested.owner;
+    }
+  } else if (suggested.action === "throttle" || suggested.action === "quit") {
+    if (!appTrigger) {
+      const process = suggested.target || suggested.owner || "";
+      if (process) rule.actionTarget = process;
+    }
+  }
+  if (t === "schedule") {
+    rule.scheduleKind = "daily";
+    rule.scheduleHour = 3;
+    rule.scheduleMinute = 0;
+    rule.intervalMinutes = 60;
+  }
+  if (t === "memoryDelta" || t === "freeDelta") {
+    rule.windowMinutes = suggested.windowMinutes ?? (t === "memoryDelta" ? 15 : 60);
+  }
   return rule;
 }
 export function ruleSheet(s: Snapshot, r: Rule): Sheet {

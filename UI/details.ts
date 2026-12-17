@@ -1,4 +1,5 @@
 import type {
+  Advice,
   Contents,
   DataItem,
   Filter,
@@ -631,6 +632,38 @@ export function evidenceSheet(s: Snapshot): Sheet {
    }
    ${note("上位に記録された回だけで集計し、各状態で3回未満のときは中央値を表示しません。警告時の増加だけで原因は特定できません。")}`,
     foot: button("new-trigger", "警告を監視", "ShieldCheck", "pressure", "primary"),
+  };
+}
+export function consultSearchUrl(a: Advice) {
+  return `https://www.google.com/search?q=${encodeURIComponent(`macOS ${a.owner || ""} 軽量化 OR メモリ OR キャッシュ 削減`)}`;
+}
+
+export function buildConsultPrompt(a: Advice, s: Snapshot) {
+  const owner = a.owner || "不明";
+  const category =
+    a.kind || (a.type === "memory" || a.type === "cpu" ? metricLabel[a.type] : metricLabel.storage);
+  const observed = `${a.title}${a.bytes ? `（${size(a.bytes)}）` : ""}`;
+  return [
+    "次の Mac で、アプリの負荷や容量を減らす方法を調べてください。",
+    "",
+    `- アプリ: ${owner}`,
+    `- Mac: ${s.chip || s.computer || "Mac"}`,
+    `- カテゴリ: ${category}`,
+    `- 観測された状況: ${observed}`,
+    `- 根拠: ${a.reason}`,
+    "",
+    `${owner} について、macOS で安全にディスク・メモリ・CPU の使用量を減らす方法、軽量な代替アプリやおすすめの設定、安全に実行できる具体的な CLI コマンド、実行時の注意点やトレードオフを教えてください。`,
+  ].join("\n");
+}
+
+export function consultSheet(a: Advice, s: Snapshot): Sheet {
+  const prompt = buildConsultPrompt(a, s);
+  const search = consultSearchUrl(a);
+  return {
+    title: `${a.owner || "このアプリ"} の対処法を調べる`,
+    body: `<p class="spaced">このアプリ向けの軽量化レシピはまだありません。下のプロンプトを AI に渡すか、Web で対処法を検索できます。</p>
+    <pre class="consult-prompt selectable">${esc(prompt)}</pre>
+    <div class="consult-actions">${button("copy-consult", "プロンプトをコピー", "Copy", a.id, "primary")}<a class="button quiet" href="${esc(search)}" target="_blank" rel="noopener noreferrer">${icon("Search", 15)}Web で対処法を検索${icon("ExternalLink", 12)}</a></div>`,
   };
 }
 export function exportSheet(countItems: number, metric: Metric, axes?: [string, string], plan?: Metric): Sheet {

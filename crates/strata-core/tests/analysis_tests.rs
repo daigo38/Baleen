@@ -288,6 +288,331 @@ fn reappearing_directory_is_reviewed_instead_of_automatically_recommending_anoth
 }
 
 #[test]
+fn eligible_storage_is_bundled_by_cleanup_group_with_suggested_schedule_trash_rules() {
+    let case = TempCase::new();
+    let workspace_items = vec![
+        synthetic_full(
+            &case,
+            "Alpha",
+            3 * GIB,
+            45,
+            None,
+            Some(Cleanup::Dependencies),
+            None,
+            Kind::PNPM,
+        ),
+        synthetic_full(
+            &case,
+            "Beta",
+            2 * GIB,
+            60,
+            None,
+            Some(Cleanup::Build),
+            None,
+            Kind::BUILDS,
+        ),
+        synthetic_full(
+            &case,
+            "Gamma",
+            GIB,
+            90,
+            None,
+            Some(Cleanup::Derived),
+            None,
+            Kind::BUILDS,
+        ),
+    ];
+    let cache_items = vec![
+        synthetic_full(
+            &case,
+            "CacheA",
+            2 * GIB,
+            45,
+            None,
+            Some(Cleanup::Cache),
+            None,
+            Kind::CACHES,
+        ),
+        synthetic_full(
+            &case,
+            "CacheB",
+            GIB,
+            45,
+            None,
+            Some(Cleanup::Cache),
+            None,
+            Kind::BUN,
+        ),
+    ];
+    let mut items = workspace_items.clone();
+    items.extend(cache_items.clone());
+    let advice = Advice::make(
+        &items,
+        None,
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let workspace = advice
+        .iter()
+        .find(|a| a.id == "clean-workspace")
+        .expect("workspace cleanup");
+    assert_eq!(workspace.action, AdviceAction::Storage);
+    assert_eq!(workspace.title, "休眠プロジェクトの依存・ビルド（3 件）を整理");
+    assert_eq!(workspace.kind.as_deref(), Some(Kind::PNPM.as_str()));
+    assert_eq!(workspace.bytes, Some(6 * GIB));
+    assert_eq!(
+        workspace.item_ids,
+        vec![
+            workspace_items[0].id.clone(),
+            workspace_items[1].id.clone(),
+            workspace_items[2].id.clone()
+        ]
+    );
+    assert!(workspace.reason.contains("Alpha 3.0 GiB"));
+    assert!(workspace.reason.contains("Beta 2.0 GiB"));
+    assert!(workspace.reason.contains("Gamma 1.0 GiB"));
+    let rule = workspace.suggested_rule.as_ref().expect("workspace rule");
+    assert_eq!(rule.trigger, RuleTrigger::Schedule);
+    assert_eq!(rule.action, RuleAction::Trash);
+    assert_eq!(rule.action_min_age_days, Some(30));
+    assert_eq!(rule.label, "古い成果物を定期整理");
+
+    let cache = advice
+        .iter()
+        .find(|a| a.id == "clean-cache")
+        .expect("cache cleanup");
+    assert_eq!(cache.title, "再生成できる古いキャッシュ（2 件）を整理");
+    assert_eq!(cache.kind.as_deref(), Some(Kind::CACHES.as_str()));
+    assert_eq!(cache.bytes, Some(3 * GIB));
+    assert_eq!(
+        cache.item_ids,
+        vec![cache_items[0].id.clone(), cache_items[1].id.clone()]
+    );
+    assert!(cache.reason.contains("CacheA 2.0 GiB"));
+    assert!(cache.reason.contains("CacheB 1.0 GiB"));
+    let rule = cache.suggested_rule.as_ref().expect("cache rule");
+    assert_eq!(rule.trigger, RuleTrigger::Schedule);
+    assert_eq!(rule.action, RuleAction::Trash);
+    assert_eq!(rule.action_min_age_days, Some(30));
+    assert_eq!(rule.label, "古いキャッシュを定期整理");
+
+    let single = Advice::make(
+        &[workspace_items[0].clone()],
+        None,
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    assert_eq!(single[0].title, "Alpha の node_modules を整理");
+    assert_eq!(
+        single[0]
+            .suggested_rule
+            .as_ref()
+            .unwrap()
+            .action_min_age_days,
+        Some(30)
+    );
+}
+
+#[test]
+fn disk_free_pressure_and_cpu_advice_attach_suggested_rules_and_runtime_context() {
+    let case = TempCase::new();
+    let low_free = live(T, Pressure::Normal, GIB, 5 * GIB, 16.0);
+    let advice = Advice::make(
+        &[],
+        Some(&low_free),
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let free = advice
+        .iter()
+        .find(|a| a.id == "disk-free")
+        .expect("disk free advice");
+    let rule = free.suggested_rule.as_ref().unwrap();
+    assert_eq!(rule.trigger, RuleTrigger::FreeDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.threshold, Some(5.0));
+    assert_eq!(rule.window_minutes, Some(60));
+    assert_eq!(rule.label, "空き容量の急減を監視");
+
+    let mut pressured = live(T, Pressure::Warning, GIB, 20 * GIB, 16.0);
+    pressured.rows[0].owner = "Browser".to_string();
+    pressured.rows[0].memory = 2 * GIB;
+    let mut second = pressured.rows[0].clone();
+    second.pid = 101;
+    second.memory = GIB;
+    pressured.rows.push(second);
+    let advice = Advice::make(
+        &[synthetic(&case, "Unrelated")],
+        Some(&pressured),
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let pressure = advice
+        .iter()
+        .find(|a| a.id == "pressure")
+        .expect("pressure advice");
+    assert!(pressure.reason.contains("2 プロセス"));
+    assert!(pressure.reason.contains("3.0 GiB"));
+    assert!(!pressure.next.contains("不要なタブを閉じます"));
+    let rule = pressure.suggested_rule.as_ref().unwrap();
+    assert_eq!(rule.trigger, RuleTrigger::MemoryDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, "Browser");
+    assert_eq!(rule.threshold, Some(2.0));
+    assert_eq!(rule.window_minutes, Some(30));
+    assert_eq!(rule.label, "メモリ急増を監視");
+
+    let mut cpu_sample = live(T, Pressure::Normal, GIB, 20 * GIB, 16.0);
+    cpu_sample.rows[0].adjustable = true;
+    cpu_sample.rows[0].cpu = Some(8.0);
+    let quiet = Advice::make(
+        &[],
+        Some(&cpu_sample),
+        &Usage::default(),
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    assert!(!quiet.iter().any(|a| a.id == "load"));
+    cpu_sample.rows[0].cpu = Some(12.0);
+    let mut recent = Usage::default();
+    recent.activate("Browser", T - 30);
+    assert!(!Advice::make(
+        &[],
+        Some(&cpu_sample),
+        &recent,
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    )
+    .iter()
+    .any(|a| a.id == "load"));
+    let mut earlier = Usage::default();
+    earlier.activate("Browser", T - 120);
+    let measured = Advice::make(
+        &[],
+        Some(&cpu_sample),
+        &earlier,
+        &Settings::default(),
+        &evidence_for(&[], &[], T),
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &[],
+        None,
+    );
+    let load = measured
+        .iter()
+        .find(|a| a.id == "load")
+        .expect("cpu load advice");
+    let rule = load.suggested_rule.as_ref().unwrap();
+    assert_eq!(rule.trigger, RuleTrigger::Cpu);
+    assert_eq!(rule.action, RuleAction::Throttle);
+    assert_eq!(rule.target, "Browser");
+    assert_eq!(rule.threshold, Some(10.0));
+    assert_eq!(rule.label, "高負荷を自動制限");
+}
+
+#[test]
+fn concrete_runtime_memory_signals_are_ordered_before_generic_pressure() {
+    let owner = "Leaky";
+    let count = 25i64;
+    let spacing = 480i64;
+    let start = T - (count - 1) * spacing;
+    let mut samples: Vec<SamplePoint> = Vec::new();
+    for index in 0..count {
+        let when = start + index * spacing;
+        let memory = 2 * GIB + index as u64 * (2 * GIB / (count - 1) as u64);
+        let mut sample = live(
+            when,
+            Pressure::Normal,
+            2 * GIB,
+            20 * GIB,
+            16.0,
+        );
+        let mut row = sample.rows.remove(0);
+        row.owner = owner.to_string();
+        row.memory = memory;
+        sample.rows.push(row);
+        samples.push(SamplePoint::from_live(&sample));
+    }
+    let ev_points: Vec<SamplePoint> = (0..8)
+        .map(|index| {
+            let level = if index < 4 {
+                Pressure::Normal
+            } else {
+                Pressure::Warning
+            };
+            let memory = if index < 4 { 3 * GIB } else { 6 * GIB };
+            let mut sample = live(T - 60 * index as i64, level, 2 * GIB, 20 * GIB, 16.0);
+            let mut row = sample.rows.remove(0);
+            row.owner = "Browser".to_string();
+            row.memory = memory;
+            sample.rows.push(row);
+            SamplePoint::from_live(&sample)
+        })
+        .collect();
+    let evidence = PressureEvidence::new(&ev_points, "Strata", T);
+    let current = live(T, Pressure::Normal, 2 * GIB, 20 * GIB, 16.0);
+    let mut current_row = current.rows[0].clone();
+    current_row.owner = owner.to_string();
+    current_row.memory = 4 * GIB;
+    let mut current = current;
+    current.rows = vec![current_row];
+    let advice = Advice::make(
+        &[],
+        Some(&current),
+        &Usage::default(),
+        &Settings::default(),
+        &evidence,
+        &[],
+        T,
+        &CapacityHistory::default(),
+        &samples,
+        None,
+    );
+    let memory: Vec<&Advice> = advice
+        .iter()
+        .filter(|a| a.plan() == PlanMetric::Memory)
+        .collect();
+    assert_eq!(memory.first().unwrap().signal.as_deref(), Some("memory-leak"));
+    assert_eq!(memory.last().unwrap().id, "pressure");
+    assert_eq!(memory.last().unwrap().owner.as_deref(), Some("Browser"));
+}
+
+#[test]
 fn rule_must_remain_above_threshold_without_gaps_and_only_fires_once_per_episode() {
     let mut evaluator = RuleEvaluator::new();
     let mut rule = Rule::new(
@@ -434,7 +759,7 @@ fn plan_groups_keep_storage_review_separate_from_eligible_cleanup() {
     let mut sample = live(T, Pressure::Warning, GIB, 5 * GIB, 32.0);
     sample.rows[0].adjustable = true;
     let clean = synthetic(&case, "Unused");
-    let review = synthetic_full(
+    let mut review = synthetic_full(
         &case,
         "Review",
         5 * GIB,
@@ -444,6 +769,10 @@ fn plan_groups_keep_storage_review_separate_from_eligible_cleanup() {
         None,
         Kind::BUILDS,
     );
+    review.inactive_bytes = Some(InactiveBytes {
+        at_least30d: 5 * GIB,
+        ..InactiveBytes::default()
+    });
     let evidence = evidence_for(&[], &[], T);
     let advice = Advice::make(
         &[clean.clone(), review],

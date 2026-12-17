@@ -29,8 +29,19 @@ import { highlight } from "./diagram";
 import { page } from "./pages";
 import { planPage, planMetrics, updatePlanReadings } from "./plan";
 import { attrs, button, empty, esc, glyphButton, icon } from "./visual";
-import { axesMenu, filterMenu, ignoredSheet, initialRule, pinsSheet, readRule, ruleSheet } from "./forms";
 import {
+  axesMenu,
+  filterMenu,
+  ignoredSheet,
+  initialRule,
+  pinsSheet,
+  readRule,
+  ruleFromSuggested,
+  ruleSheet,
+} from "./forms";
+import {
+  buildConsultPrompt,
+  consultSheet,
   evidenceSheet,
   exportSheet,
   folderSheet,
@@ -405,9 +416,57 @@ function doProcess(key: string, action: string) {
   busy("処理中", "acting");
   send(action, { pid, start });
 }
-function handleAdvice(id: string, rule = false) {
-  const item = s.plans[v.planMetric].find((a) => a.id === id);
+function findAdvice(id: string) {
+  return (
+    s.plans[v.planMetric].find((a) => a.id === id) ??
+    Object.values(s.plans)
+      .flat()
+      .find((a) => a.id === id)
+  );
+}
+function copyText(text: string, message = "コピーしました。") {
+  if (!text) return;
+  const native = !!(window.ipc?.postMessage || window.webkit?.messageHandlers?.host?.postMessage);
+  if (native) {
+    send("copy", { text });
+  } else if (navigator.clipboard?.writeText) {
+    navigator.clipboard
+      .writeText(text)
+      .then(() => toast(message))
+      .catch(() => toast("コピーできませんでした。", true));
+  } else {
+    toast("コピーできませんでした。", true);
+  }
+}
+function copyAdviceCommand(id: string) {
+  const item = findAdvice(id);
+  if (!item?.command) return;
+  copyText(item.command, "コマンドをコピーしました。");
+}
+function copyConsultPrompt(id: string) {
+  const item = findAdvice(id);
   if (!item) return;
+  copyText(buildConsultPrompt(item, s), "プロンプトをコピーしました。");
+}
+function confirmAdviceProcess(id: string, lower: boolean) {
+  const item = findAdvice(id);
+  if (!item?.owner) return;
+  const rows = (s.live?.rows ?? []).filter(
+    (row) => row.owner === item.owner && (lower ? row.adjustable && !row.limited : row.terminable),
+  );
+  if (!rows.length) return;
+  rows.sort((left, right) =>
+    lower ? (right.cpu ?? 0) - (left.cpu ?? 0) : right.memory - left.memory,
+  );
+  info(processQuestion(rows[0], lower));
+}
+function handleAdvice(id: string, rule = false) {
+  const item = findAdvice(id);
+  if (!item) return;
+  if (rule && item.suggestedRule) {
+    push({ name: "rule", rule: ruleFromSuggested(item.suggestedRule, rawItems()) });
+    return;
+  }
   if (item.type === "free") {
     if (rule) openRule("free");
     else push({ name: "changes", by: "owner", limit: 24 });
@@ -426,7 +485,27 @@ function handleAdvice(id: string, rule = false) {
     return;
   }
   if (item.type === "inspect") {
-    const match = byID(item.itemIDs[0]);
+    const matches = item.itemIDs
+      .map(byID)
+      .filter((i): i is DataItem => !!i);
+    if (item.itemIDs.length > 1 && matches.length) {
+      if (matches.every((i) => !!i.cleanup)) {
+        choose(matches);
+      } else if (matches.every((i) => i.owner === matches[0].owner)) {
+        const first = matches[0];
+        metric(
+          "storage",
+          [{ key: "owner", value: first.owner, id: first.classification?.id }],
+          true,
+        );
+      } else if (item.kind) {
+        metric("storage", [{ key: "kind", value: item.kind }], true);
+      } else {
+        push({ name: "item", item: matches[0] });
+      }
+      return;
+    }
+    const match = matches[0] ?? byID(item.itemIDs[0]);
     if (match) push({ name: "item", item: match });
     return;
   }
@@ -813,6 +892,23 @@ function click(action: string, value: string, el: HTMLElement) {
     case "advice":
     case "advice-rule":
       handleAdvice(value, action === "advice-rule");
+      break;
+    case "advice-consult": {
+      const item = findAdvice(value);
+      if (item) info(consultSheet(item, s));
+      break;
+    }
+    case "copy-command":
+      copyAdviceCommand(value);
+      break;
+    case "copy-consult":
+      copyConsultPrompt(value);
+      break;
+    case "advice-quit":
+      confirmAdviceProcess(value, false);
+      break;
+    case "advice-lower":
+      confirmAdviceProcess(value, true);
       break;
     case "process": {
       const rows = l?.name === "selection" ? l.lens.processes : scopeData.processes;

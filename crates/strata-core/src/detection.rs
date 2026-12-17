@@ -1,9 +1,9 @@
 use crate::actions::Activity;
-use crate::analysis::{Advice, AdviceAction};
+use crate::analysis::{Advice, AdviceAction, RuleAction, RuleTrigger, SuggestedRule};
 use crate::catalog::Catalog;
 use crate::live::{LiveSample, Pressure, RuntimeRow, SamplePoint, Usage};
 use crate::local::{key, number, LocalStore, GIB, MIB};
-use crate::storage::{Kind, ScanResult, Settings, StorageItem};
+use crate::storage::{Cleanup, Kind, ScanResult, Settings, StorageItem};
 use crate::Failure;
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Serialize};
@@ -364,21 +364,115 @@ fn is_stale_hoard_kind(kind: &Kind) -> bool {
         Kind::BACKUPS,
         Kind::ARCHIVES,
         Kind::PACKAGES,
+        Kind::TOOLS,
+        Kind::MODELS,
+        Kind::VIRTUAL,
+        Kind::SUPPORT,
     ]
     .iter()
     .any(|candidate| candidate == kind)
 }
 
+fn is_browser_cache(item: &StorageItem) -> bool {
+    if item.kind != Kind::CACHES {
+        return false;
+    }
+    let owner = item.owner.to_lowercase();
+    [
+        "google chrome",
+        "safari",
+        "firefox",
+        "arc",
+        "brave browser",
+        "microsoft edge",
+        "chromium",
+        "vivaldi",
+        "opera",
+    ]
+    .iter()
+    .any(|browser| owner == *browser)
+}
+
+fn is_package_store_kind(kind: &Kind) -> bool {
+    [
+        Kind::PNPM,
+        Kind::NPM,
+        Kind::YARN,
+        Kind::BUN,
+        Kind::PYTHON,
+        Kind::PACKAGES,
+        Kind::TOOLS,
+    ]
+    .iter()
+    .any(|candidate| candidate == kind)
+}
+
+fn is_package_store_owner(owner: &str) -> bool {
+    let owner = owner.to_lowercase();
+    matches!(
+        owner.as_str(),
+        "uv" | "npm"
+            | "npm ストア"
+            | "pnpm"
+            | "pnpm ストア"
+            | "yarn"
+            | "bun"
+            | "homebrew"
+            | "pip"
+            | "cargo"
+    )
+}
+
+fn package_store_commands(items: &[&StorageItem]) -> Vec<&'static str> {
+    let mut commands: Vec<&'static str> = Vec::new();
+    for item in items {
+        let owner = item.owner.to_lowercase();
+        let command = if owner == "uv" {
+            Some("uv cache prune")
+        } else if owner == "pip" {
+            Some("pip cache purge")
+        } else if owner == "pnpm" || owner == "pnpm ストア" || item.kind == Kind::PNPM {
+            Some("pnpm store prune")
+        } else if owner == "npm" || owner == "npm ストア" || item.kind == Kind::NPM {
+            Some("npm cache clean --force")
+        } else if owner == "yarn" || item.kind == Kind::YARN {
+            Some("yarn cache clean")
+        } else if owner == "bun" || item.kind == Kind::BUN {
+            Some("bun pm cache rm")
+        } else if owner == "homebrew" {
+            Some("brew cleanup")
+        } else if owner == "cargo" {
+            Some("cargo cache clean")
+        } else if item.kind == Kind::PYTHON {
+            Some("pip cache purge")
+        } else {
+            None
+        };
+        if let Some(command) = command {
+            if !commands.contains(&command) {
+                commands.push(command);
+            }
+        }
+    }
+    commands
+}
+
 fn growth_guidance(kind: &Kind) -> &'static str {
     match kind {
-        k if k == &Kind::LOGS => "ログの保存期間やローテーションを確認してください。",
-        k if k == &Kind::CACHES => "関連アプリのキャッシュ設定や保存期間を確認してください。",
-        k if k == &Kind::BUILDS => "使っていない成果物は整理し、作成元の設定を確認してください。",
+        k if k == &Kind::LOGS => {
+            "ログの保存期間やローテーションを設定し、古いログを整理してください。"
+        }
+        k if k == &Kind::CACHES => {
+            "キャッシュを生成しているアプリやツールの整理コマンドで、使っていない古いキャッシュを削除してください。"
+        }
+        k if k == &Kind::BUILDS => {
+            "使っていない成果物は整理し、ビルド出力の保存期間を見直してください。"
+        }
         k if k == &Kind::VIRTUAL => {
             "仮想マシンのディスク割り当てやスナップショットを確認してください。"
         }
         k if k == &Kind::SIMULATORS => {
-            "使っていないシミュレータ端末を確認し、ストレージの割り当てを見直してください。"
+            "使っていないシミュレータ端末を `xcrun simctl delete unavailable` などで整理してください。"
         }
         k if k == &Kind::PNPM
             || k == &Kind::NPM
@@ -388,19 +482,36 @@ fn growth_guidance(kind: &Kind) -> &'static str {
             || k == &Kind::PYTHON
             || k == &Kind::PACKAGES =>
         {
-            "使っていないプロジェクトの依存パッケージでないか確認してください。"
+            "使っていないプロジェクトの依存パッケージやキャッシュが残っていないか確認してください。"
+        }
+        k if k == &Kind::TOOLS => {
+            "使っていない古いバージョンの開発ツールを整理してください。"
+        }
+        k if k == &Kind::MODELS => "使っていないローカルモデルを削除してください。",
+        k if k == &Kind::SUPPORT => {
+            "使っていないアプリデータの内容を確認し、不要なら整理してください。"
         }
         _ => "増加の内訳を確認し、不要なら整理するか、増加を監視するルールを作ってください。",
     }
 }
 
-fn stale_hoard_guidance(kind: &Kind) -> &'static str {
-    match kind {
+fn stale_hoard_guidance(item: &StorageItem) -> &'static str {
+    let owner = item.owner.to_lowercase();
+    if owner.contains("mise") {
+        return "mise prune で古いランタイムを削除できます。";
+    }
+    if owner.contains("docker") {
+        return "docker system prune で使っていないイメージやコンテナを整理できます。";
+    }
+    if owner.contains("homebrew") {
+        return "brew cleanup で古いダウンロードやキャッシュを整理できます。";
+    }
+    match &item.kind {
         k if k == &Kind::LOGS => {
             "ログの保存期間やローテーションを設定し、古いログを整理してください。"
         }
         k if k == &Kind::CACHES => {
-            "キャッシュの保存期間や上限を確認し、使っていない古いキャッシュを整理してください。"
+            "使っていない古いキャッシュを、生成元のツールやアプリから整理してください。"
         }
         k if k == &Kind::BUILDS => {
             "使っていない古いビルド成果物を整理し、生成元の保存設定を確認してください。"
@@ -417,8 +528,278 @@ fn stale_hoard_guidance(kind: &Kind) -> &'static str {
         k if k == &Kind::BACKUPS => {
             "古いバックアップの保持期間を確認し、不要なものを整理してください。"
         }
+        k if k == &Kind::TOOLS => "使っていない古いバージョンを整理してください。",
+        k if k == &Kind::MODELS => "使っていないローカルモデルを整理してください。",
+        k if k == &Kind::VIRTUAL => {
+            "使っていない仮想マシンや古いスナップショットを整理してください。"
+        }
+        k if k == &Kind::SUPPORT => {
+            "使っていないアプリデータの内容を確認し、不要なら整理してください。"
+        }
         _ => "古いデータの内訳を確認し、保存期間や容量の上限を見直してください。",
     }
+}
+
+fn is_core_system_app(owner: &str, apps: &[&StorageItem]) -> bool {
+    let lower = owner.to_lowercase();
+    if lower == "xcode" || lower.starts_with("com.apple.") {
+        return true;
+    }
+    if apps
+        .iter()
+        .any(|item| item.path.starts_with("/System/"))
+    {
+        return true;
+    }
+    [
+        "finder",
+        "safari",
+        "mail",
+        "messages",
+        "maps",
+        "photos",
+        "facetime",
+        "calendar",
+        "contacts",
+        "reminders",
+        "notes",
+        "music",
+        "tv",
+        "podcasts",
+        "app store",
+        "system settings",
+        "system preferences",
+        "preview",
+        "textedit",
+        "terminal",
+        "activity monitor",
+        "calculator",
+        "clock",
+        "weather",
+        "stocks",
+        "books",
+        "home",
+        "shortcuts",
+        "automator",
+        "dictionary",
+        "font book",
+        "chess",
+        "stickies",
+        "mission control",
+        "siri",
+        "voice memos",
+        "freeform",
+        "journal",
+        "games",
+        "system information",
+        "disk utility",
+        "keychain access",
+        "console",
+        "migration assistant",
+        "boot camp assistant",
+        "photo booth",
+        "time machine",
+    ]
+    .iter()
+    .any(|name| lower == *name)
+}
+
+/// Advice for large re-downloadable package-manager caches, even when frequently used.
+pub fn package_store_advice(
+    items: &[StorageItem],
+    ignored: &AHashSet<String>,
+    eligible_ids: &AHashSet<String>,
+    excluded_ids: &AHashSet<String>,
+) -> Vec<Advice> {
+    let mut candidates: Vec<&StorageItem> = items
+        .iter()
+        .filter(|item| {
+            item.cleanup == Some(Cleanup::Cache)
+                && !ignored.contains(&item.id)
+                && !eligible_ids.contains(&item.id)
+                && !excluded_ids.contains(&item.id)
+                && !LocalStore::protects(&item.path)
+                && item.bytes >= 256 * MIB
+                && (is_package_store_kind(&item.kind) || is_package_store_owner(&item.owner))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let total: u64 = candidates.iter().map(|item| item.bytes).sum();
+    if total < 2 * GIB {
+        return Vec::new();
+    }
+    let count = candidates.len();
+    let primary = candidates[0];
+    let title = if count == 1 {
+        format!(
+            "{} のパッケージキャッシュ {} を空ける",
+            primary.owner,
+            number(total)
+        )
+    } else {
+        format!("パッケージキャッシュ {} を空ける（{} 件）", number(total), count)
+    };
+    let breakdown = candidates
+        .iter()
+        .take(3)
+        .map(|item| format!("{} {}", item.owner, number(item.bytes)))
+        .collect::<Vec<_>>()
+        .join("、");
+    let commands = package_store_commands(&candidates);
+    let command_line = if commands.is_empty() {
+        None
+    } else {
+        Some(commands.join(" && "))
+    };
+    let display_commands = if commands.is_empty() {
+        "各ツールのキャッシュ整理コマンド".to_string()
+    } else {
+        commands.join("、")
+    };
+    vec![Advice {
+        id: "package-store".to_string(),
+        action: AdviceAction::Inspect,
+        title,
+        reason: format!(
+            "内訳は {} です。頻繁に使われていても、再ダウンロードできるキャッシュは整理できます。",
+            breakdown
+        ),
+        next: format!(
+            "次回の利用時に再ダウンロードされます。{} で整理できます。",
+            display_commands
+        ),
+        owner: None,
+        kind: Some(primary.kind.as_str().to_string()),
+        item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
+        bytes: Some(total),
+        pid: None,
+        signal: Some("package-store".to_string()),
+        confidence: Some("中".to_string()),
+        suggested_rule: Some(SuggestedRule {
+            trigger: RuleTrigger::StorageDelta,
+            target: primary.kind.as_str().to_string(),
+            owner: None,
+            action: RuleAction::Notify,
+            label: "キャッシュ増加を監視".to_string(),
+            threshold: Some(2.0),
+            window_minutes: Some(1440),
+            action_min_age_days: None,
+        }),
+        command: command_line,
+        tradeoff: Some(
+            "次回の利用時に再ダウンロードが発生し、通信量と時間が増える場合があります。"
+                .to_string(),
+        ),
+        source_url: None,
+        source_label: None,
+        strategic: false,
+    }]
+}
+
+/// Advice bundling simulator device/runtime storage.
+pub fn simulator_advice(
+    items: &[StorageItem],
+    ignored: &AHashSet<String>,
+    eligible_ids: &AHashSet<String>,
+    excluded_ids: &AHashSet<String>,
+) -> Vec<Advice> {
+    let mut candidates: Vec<&StorageItem> = items
+        .iter()
+        .filter(|item| {
+            item.kind == Kind::SIMULATORS
+                && !ignored.contains(&item.id)
+                && !eligible_ids.contains(&item.id)
+                && !excluded_ids.contains(&item.id)
+                && !LocalStore::protects(&item.path)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let total: u64 = candidates.iter().map(|item| item.bytes).sum();
+    let inactive30: u64 = candidates
+        .iter()
+        .filter_map(|item| item.inactive_bytes.as_ref())
+        .map(|values| values.at_least30d)
+        .sum();
+    if total < 4 * GIB || (candidates.len() < 2 && inactive30 < GIB) {
+        return Vec::new();
+    }
+    let count = candidates.len();
+    let title = if count == 1 {
+        format!(
+            "{} のシミュレータ {} を整理・軽量化する",
+            candidates[0].owner,
+            number(total)
+        )
+    } else {
+        format!(
+            "シミュレータ {} を整理・軽量化する（{} 件）",
+            number(total),
+            count
+        )
+    };
+    let reason = if inactive30 > 0 {
+        format!(
+            "シミュレータのデータが合計 {} あり、うち {} は30日以上参照も更新もされていません。",
+            number(total),
+            number(inactive30)
+        )
+    } else {
+        format!("シミュレータのデータが合計 {} あります。", number(total))
+    };
+    let threshold = (((total as f64 / GIB as f64) * 12.0).ceil() / 10.0).max(0.1);
+    let simslim = total >= 8 * GIB;
+    let next = if simslim {
+        "使っていない端末や古いランタイムを整理できます（例: xcrun simctl delete unavailable）。端末を残したまま軽量化するなら simslim で背景サービスを抑えられます。"
+    } else {
+        "使っていない端末や古いランタイムを整理できます（例: xcrun simctl delete unavailable）。"
+    };
+    vec![Advice {
+        id: "simulators".to_string(),
+        action: AdviceAction::Inspect,
+        title,
+        reason,
+        next: next.to_string(),
+        owner: None,
+        kind: Some(Kind::SIMULATORS.as_str().to_string()),
+        item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
+        bytes: Some(total),
+        pid: None,
+        signal: Some("simulators".to_string()),
+        confidence: Some("中".to_string()),
+        suggested_rule: Some(SuggestedRule {
+            trigger: RuleTrigger::Storage,
+            target: Kind::SIMULATORS.as_str().to_string(),
+            owner: None,
+            action: RuleAction::Notify,
+            label: "シミュレータ容量を監視".to_string(),
+            threshold: Some(threshold),
+            window_minutes: None,
+            action_min_age_days: None,
+        }),
+        command: Some("xcrun simctl delete unavailable".to_string()),
+        tradeoff: if simslim {
+            Some("simslim は Siri・Spotlight・写真解析などの背景サービスを止めるため、それらを使う検証時は解除してください。".to_string())
+        } else {
+            None
+        },
+        source_url: if simslim {
+            Some("https://github.com/MobAI-App/simslim".to_string())
+        } else {
+            None
+        },
+        source_label: if simslim {
+            Some("MobAI-App/simslim".to_string())
+        } else {
+            None
+        },
+        strategic: false,
+    }]
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -596,13 +977,28 @@ pub fn growth_advice(
                 idle_days
             ),
             next: guidance.to_string(),
-            owner: Some(owner),
+            owner: Some(owner.clone()),
             kind: Some(growth.kind.clone()),
             item_ids: cell_items.iter().map(|item| item.id.clone()).collect(),
             bytes: Some(delta),
             pid: None,
             signal: Some("growth".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::StorageDelta,
+                target: growth.kind.clone(),
+                owner: Some(owner),
+                action: RuleAction::Notify,
+                label: "急増を監視".to_string(),
+                threshold: None,
+                window_minutes: None,
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         };
         output.push(advice);
     }
@@ -682,6 +1078,21 @@ pub fn surge_advice(
             pid: None,
             signal: Some("surge".to_string()),
             confidence: Some(if added >= 3 * GIB { "高" } else { "中" }.to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::StorageDelta,
+                target: item.kind.as_str().to_string(),
+                owner: Some(item.owner.clone()),
+                action: RuleAction::Notify,
+                label: "急増を監視".to_string(),
+                threshold: None,
+                window_minutes: None,
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
     output.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
@@ -702,6 +1113,7 @@ pub fn stale_hoard_advice(
             || eligible_ids.contains(&item.id)
             || excluded_ids.contains(&item.id)
             || !is_stale_hoard_kind(&item.kind)
+            || is_browser_cache(item)
             || item.bytes < 2 * GIB
         {
             continue;
@@ -709,31 +1121,75 @@ pub fn stale_hoard_advice(
         let Some(inactive) = &item.inactive_bytes else {
             continue;
         };
-        if inactive.at_least30d < GIB {
+        let stale = inactive.at_least30d;
+        let mostly_stale =
+            stale >= GIB && (stale as u128) * 10 >= (item.bytes as u128) * 8;
+        let half_stale = stale >= 2 * GIB && (stale as u128) * 2 >= item.bytes as u128;
+        let very_large_stale = stale >= 5 * GIB;
+        if !(mostly_stale || half_stale || very_large_stale) {
             continue;
         }
-        if (inactive.at_least30d as u128) * 10 < (item.bytes as u128) * 8 {
-            continue;
-        }
-        let percent = inactive.at_least30d * 100 / item.bytes;
+        let percent = stale * 100 / item.bytes;
+        let is_mise = item.owner.to_lowercase().contains("mise");
+        let title = if is_mise {
+            format!("{} の古いランタイム {} を整理する", item.owner, number(stale))
+        } else {
+            format!("{} の古いデータ {} を整理する", item.owner, number(stale))
+        };
+        let next = if is_mise {
+            "mise prune で古いランタイムを削除できます。".to_string()
+        } else {
+            stale_hoard_guidance(item).to_string()
+        };
         output.push(Advice {
             id: format!("stale-hoard-{}", item.id),
             action: AdviceAction::Inspect,
-            title: format!("{} の {} に古いデータが蓄積", item.owner, item.name),
+            title,
             reason: format!(
                 "全 {} のうち {}%（{}）が30日以上参照も更新もされていません。",
                 number(item.bytes),
                 percent,
-                number(inactive.at_least30d)
+                number(stale)
             ),
-            next: stale_hoard_guidance(&item.kind).to_string(),
+            next,
             owner: Some(item.owner.clone()),
             kind: Some(item.kind.as_str().to_string()),
             item_ids: vec![item.id.clone()],
-            bytes: Some(inactive.at_least30d),
+            bytes: Some(stale),
             pid: None,
             signal: Some("stale-hoard".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::StorageDelta,
+                target: item.kind.as_str().to_string(),
+                owner: Some(item.owner.clone()),
+                action: RuleAction::Notify,
+                label: "増加を監視".to_string(),
+                threshold: None,
+                window_minutes: None,
+                action_min_age_days: None,
+            }),
+            command: if is_mise {
+                Some("mise prune".to_string())
+            } else {
+                None
+            },
+            tradeoff: if is_mise {
+                Some("不要なランタイムは再インストールが必要です。プロジェクトごとの .tool-versions を確認してから実行してください。".to_string())
+            } else {
+                None
+            },
+            source_url: if is_mise {
+                Some("https://mise.jdx.dev/cli/prune.html".to_string())
+            } else {
+                None
+            },
+            source_label: if is_mise {
+                Some("mise docs".to_string())
+            } else {
+                None
+            },
+            strategic: false,
         });
     }
     output.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
@@ -806,6 +1262,21 @@ pub fn churn_advice(
             pid: None,
             signal: Some("churn".to_string()),
             confidence: Some("高".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::Schedule,
+                target: item.kind.as_str().to_string(),
+                owner: Some(item.owner.clone()),
+                action: RuleAction::Trash,
+                label: "定期整理ルールを作成".to_string(),
+                threshold: None,
+                window_minutes: None,
+                action_min_age_days: Some(30),
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
     output.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
@@ -932,7 +1403,11 @@ pub fn orphan_advice(
         output.push(Advice {
             id: format!("orphan-{}", key(&group.owner)),
             action: AdviceAction::Inspect,
-            title: format!("{} のアプリデータが残っています", group.owner),
+            title: format!(
+                "削除済み {} の残骸 {} を整理する",
+                group.owner,
+                number(group.bytes)
+            ),
             reason: format!(
                 "対応するアプリ本体が見つからず、最後の利用から{}日以上経過しています。{} を占めています。",
                 days,
@@ -947,6 +1422,12 @@ pub fn orphan_advice(
             pid: None,
             signal: Some("orphan".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: None,
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
     output.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
@@ -1006,7 +1487,51 @@ pub fn unused_app_advice(
             .copied()
             .unwrap_or(0)
             .max(apps.iter().filter_map(|item| item.last_use).max().unwrap_or(0));
-        if last_used <= 0 || at - last_used < minimum_age {
+        let mut sorted = owned;
+        sorted.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        if last_used <= 0 {
+            if is_core_system_app(owner, &apps) {
+                continue;
+            }
+            let inactive90: u64 = sorted
+                .iter()
+                .filter_map(|item| item.inactive_bytes.as_ref())
+                .map(|values| values.at_least90d)
+                .sum();
+            if bytes < minimum_bytes
+                || (inactive90 as u128) * 10 < (bytes as u128) * 9
+            {
+                continue;
+            }
+            let percent = (inactive90 as u128 * 100 / bytes as u128).min(100);
+            output.push(Advice {
+                id: format!("unused-{}", key(owner)),
+                action: AdviceAction::Inspect,
+                title: format!("90日未使用の {}（{}）を整理する", owner, number(bytes)),
+                reason: format!(
+                    "最終利用の記録はありませんが、アプリと関連データ {} のうち {}% が90日以上参照・更新なしです。",
+                    number(bytes),
+                    percent
+                ),
+                next: "使う予定がなければ、アンインストールやデータの削除を検討してください。キャッシュだけを整理できる場合もあります。"
+                    .to_string(),
+                owner: Some(owner.to_string()),
+                kind: None,
+                item_ids: sorted.iter().map(|item| item.id.clone()).collect(),
+                bytes: Some(bytes),
+                pid: None,
+                signal: Some("unused-app".to_string()),
+                confidence: Some("中".to_string()),
+                suggested_rule: None,
+                command: None,
+                tradeoff: None,
+                source_url: None,
+                source_label: None,
+                strategic: false,
+            });
+            continue;
+        }
+        if at - last_used < minimum_age {
             continue;
         }
         let days = ((at - last_used) / 86400).max(1);
@@ -1021,12 +1546,10 @@ pub fn unused_app_advice(
                 );
             }
         }
-        let mut sorted = owned;
-        sorted.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         output.push(Advice {
             id: format!("unused-{}", key(owner)),
             action: AdviceAction::Inspect,
-            title: format!("{} は{}日以上使われていません", owner, days),
+            title: format!("{}日未使用の {}（{}）を整理する", days, owner, number(bytes)),
             reason: format!(
                 "最終利用は{}日前で、アプリと関連データが {} あります。{}",
                 days,
@@ -1042,6 +1565,12 @@ pub fn unused_app_advice(
             pid: None,
             signal: Some("unused-app".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: None,
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
     output.sort_by(|a, b| b.bytes.unwrap_or(0).cmp(&a.bytes.unwrap_or(0)));
@@ -1194,6 +1723,21 @@ pub fn runtime_advice(
             pid: None,
             signal: Some("idle-memory".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::Pressure,
+                target: String::new(),
+                owner: Some(idle.owner.clone()),
+                action: RuleAction::Quit,
+                label: "圧迫時に自動終了".to_string(),
+                threshold: None,
+                window_minutes: None,
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
 
@@ -1288,6 +1832,21 @@ pub fn runtime_advice(
             pid: None,
             signal: Some("memory-leak".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::MemoryDelta,
+                target: leak.owner.clone(),
+                owner: None,
+                action: RuleAction::Notify,
+                label: "メモリ急増を監視".to_string(),
+                threshold: Some(2.0),
+                window_minutes: Some(30),
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
 
@@ -1409,6 +1968,21 @@ pub fn runtime_advice(
             pid: None,
             signal: Some("pressure-spike".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::MemoryDelta,
+                target: best.owner.clone(),
+                owner: None,
+                action: RuleAction::Notify,
+                label: "メモリ急増を監視".to_string(),
+                threshold: Some(2.0),
+                window_minutes: Some(30),
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
     }
 
@@ -1517,13 +2091,28 @@ pub fn runtime_advice(
             ),
             next: "処理の内容を確認し、不要ならプロセスの終了や優先度の低下を検討してください。"
                 .to_string(),
-            owner: Some(run.owner),
+            owner: Some(run.owner.clone()),
             kind: None,
             item_ids: Vec::new(),
             bytes: None,
             pid: None,
             signal: Some("background-cpu".to_string()),
             confidence: Some("中".to_string()),
+            suggested_rule: Some(SuggestedRule {
+                trigger: RuleTrigger::Cpu,
+                target: run.owner,
+                owner: None,
+                action: RuleAction::Throttle,
+                label: "高負荷を自動制限".to_string(),
+                threshold: Some(5.0),
+                window_minutes: None,
+                action_min_age_days: None,
+            }),
+            command: None,
+            tradeoff: None,
+            source_url: None,
+            source_label: None,
+            strategic: false,
         });
         cpu_count += 1;
         if cpu_count == 2 {

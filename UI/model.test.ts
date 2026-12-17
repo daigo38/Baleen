@@ -25,7 +25,7 @@ import { groupChart, openGroup } from "./groupDetail";
 import { chartScope } from "./map";
 import { pageRange } from "./diagram";
 import { diskPoints } from "./history";
-import { initialRule } from "./forms";
+import { initialRule, ruleFromSuggested } from "./forms";
 import { describeRule } from "./pages";
 import { attrs, badge, esc, ownerIcon } from "./visual";
 import type { DataItem, Point, ProcessRow, Rule, ViewState } from "./schema";
@@ -260,6 +260,164 @@ test("trash actions default to seven-day minimum age and keep explicit actions",
   const quit = initialRule("memoryFree", "", [], undefined, "quit");
   expect(quit.action).toBe("quit");
   expect(quit.actionMinAgeDays).toBeUndefined();
+});
+test("suggested rules become prefilled rules for each trigger and action", () => {
+  const schedule = ruleFromSuggested(
+    {
+      trigger: "schedule",
+      target: "",
+      action: "trash",
+      label: "古い成果物を定期整理",
+      actionMinAgeDays: 30,
+    },
+    [],
+  );
+  expect(schedule).toMatchObject({
+    trigger: "schedule",
+    action: "trash",
+    target: "",
+    actionMinAgeDays: 30,
+    scheduleKind: "daily",
+    scheduleHour: 3,
+    scheduleMinute: 0,
+    intervalMinutes: 60,
+  });
+  expect(schedule.storageOwner).toBeUndefined();
+  expect(schedule.actionTarget).toBeUndefined();
+  expect(schedule.threshold).toBeGreaterThanOrEqual(0);
+
+  const free = ruleFromSuggested(
+    {
+      trigger: "freeDelta",
+      target: "",
+      action: "notify",
+      label: "空き容量の急減を監視",
+      threshold: 5,
+      windowMinutes: 60,
+    },
+    [],
+  );
+  expect(free).toMatchObject({
+    trigger: "freeDelta",
+    action: "notify",
+    threshold: 5,
+    windowMinutes: 60,
+    target: "",
+  });
+  expect(free.actionTarget).toBeUndefined();
+
+  const memory = ruleFromSuggested(
+    {
+      trigger: "memoryDelta",
+      target: "Browser",
+      action: "notify",
+      label: "メモリ急増を監視",
+      threshold: 2,
+      windowMinutes: 30,
+    },
+    [],
+  );
+  expect(memory).toMatchObject({
+    trigger: "memoryDelta",
+    target: "Browser",
+    threshold: 2,
+    windowMinutes: 30,
+    action: "notify",
+  });
+  expect(memory.storageOwner).toBeUndefined();
+
+  const cpu = ruleFromSuggested(
+    {
+      trigger: "cpu",
+      target: "Worker",
+      action: "throttle",
+      label: "高負荷を自動制限",
+      threshold: 10,
+    },
+    [],
+  );
+  expect(cpu).toMatchObject({
+    trigger: "cpu",
+    target: "Worker",
+    threshold: 10,
+    action: "throttle",
+  });
+  expect(cpu.actionTarget).toBeUndefined();
+
+  const storageDelta = ruleFromSuggested(
+    {
+      trigger: "storageDelta",
+      target: "Python",
+      owner: "uv",
+      action: "notify",
+      label: "キャッシュ増加を監視",
+      threshold: 2,
+      windowMinutes: 1440,
+    },
+    [],
+  );
+  expect(storageDelta).toMatchObject({
+    trigger: "storageDelta",
+    target: "Python",
+    storageOwner: "uv",
+    threshold: 2,
+    windowMinutes: 1440,
+  });
+
+  const storage = ruleFromSuggested(
+    {
+      trigger: "storage",
+      target: "シミュレータ",
+      action: "notify",
+      label: "シミュレータ容量を監視",
+      threshold: 17.3,
+    },
+    [],
+  );
+  expect(storage).toMatchObject({
+    trigger: "storage",
+    target: "シミュレータ",
+    threshold: 17.3,
+    action: "notify",
+  });
+
+  const quit = ruleFromSuggested(
+    {
+      trigger: "pressure",
+      target: "",
+      owner: "Idle",
+      action: "quit",
+      label: "圧迫時に自動終了",
+    },
+    [],
+  );
+  expect(quit).toMatchObject({
+    trigger: "pressure",
+    target: "",
+    action: "quit",
+    actionTarget: "Idle",
+  });
+  expect(quit.storageOwner).toBeUndefined();
+
+  const churn = ruleFromSuggested(
+    {
+      trigger: "schedule",
+      target: "pnpm",
+      owner: "App",
+      action: "trash",
+      label: "定期整理ルールを作成",
+      actionMinAgeDays: 30,
+    },
+    [],
+  );
+  expect(churn).toMatchObject({
+    trigger: "schedule",
+    target: "",
+    action: "trash",
+    actionTarget: "pnpm",
+    actionOwner: "App",
+    actionMinAgeDays: 30,
+  });
 });
 test("rule descriptions show both trigger and action", () => {
   const base: Rule = {

@@ -21,6 +21,8 @@ const signalLabels: Record<string, string> = {
   growth: "増加を検知",
   surge: "急増を検知",
   "stale-hoard": "古いデータの蓄積",
+  "package-store": "パッケージキャッシュ",
+  simulators: "シミュレータ",
   churn: "繰り返し再生成",
   orphan: "孤立データ",
   "unused-app": "未使用アプリ",
@@ -28,7 +30,47 @@ const signalLabels: Record<string, string> = {
   "pressure-spike": "圧迫直前の急増",
   "idle-memory": "メモリ保持",
   "background-cpu": "背景のCPU使用",
+  offload: "外付け退避",
+  "cloud-offload": "クラウド化",
+  "shared-store": "共有ストア化",
+  playbook: "軽量化レシピ",
 };
+
+function liveRow(a: Advice, s: Snapshot, predicate: (row: ProcessRow) => boolean) {
+  if (a.type !== "memory" && a.type !== "cpu") return undefined;
+  const rows = (s.live?.rows ?? []).filter(
+    (row) => row.owner === a.owner && predicate(row),
+  );
+  if (!rows.length) return undefined;
+  return [...rows].sort((left, right) =>
+    a.type === "cpu"
+      ? (right.cpu ?? 0) - (left.cpu ?? 0)
+      : right.memory - left.memory,
+  )[0];
+}
+
+function playbookMeta(a: Advice) {
+  if (!a.tradeoff && !a.sourceLabel) return "";
+  const safeUrl = a.sourceUrl && /^https:\/\//.test(a.sourceUrl) ? a.sourceUrl : "";
+  const source = a.sourceLabel
+    ? safeUrl
+      ? `<a class="rec-source" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(a.sourceLabel)}${icon("ExternalLink", 12)}</a>`
+      : `<span class="rec-source">${esc(a.sourceLabel)}</span>`
+    : "";
+  return `<div class="rec-meta">${a.tradeoff ? `<span class="rec-tradeoff">${esc(a.tradeoff)}</span>` : ""}${source}</div>`;
+}
+
+export function needsConsult(a: Advice): boolean {
+  return (
+    a.type !== "storage" &&
+    a.type !== "free" &&
+    !a.strategic &&
+    a.signal !== "playbook" &&
+    !a.command &&
+    !a.sourceUrl &&
+    !!a.owner
+  );
+}
 
 function suggestion(a: Advice, s: Snapshot) {
   const type = a.type;
@@ -50,21 +92,41 @@ function suggestion(a: Advice, s: Snapshot) {
       : kind
         ? badge(kind, 0, 21)
         : ownerIcon(a.owner || "", s.icons, false, 34);
+  const bundled = type === "inspect" && a.itemIDs.length > 1;
   const text =
     type === "free"
       ? "推移を見る"
-      : type === "storage"
+      : type === "storage" || bundled
         ? "対象を確認"
         : type === "inspect"
           ? "詳細を見る"
           : "プロセスを確認";
+  const glyph = type === "storage" || bundled ? "List" : "ArrowUpRight";
   const value = a.bytes ? size(a.bytes) : "";
+  const command = a.command
+    ? `<div class="rec-command"><code>${esc(a.command)}</code>${button("copy-command", "コピー", "Copy", a.id, "quiet")}</div>`
+    : "";
+  const meta = playbookMeta(a);
+  const quitRow =
+    a.signal === "idle-memory" ? liveRow(a, s, (row) => row.terminable) : undefined;
+  const lowerRow =
+    a.signal === "background-cpu" || a.id === "load"
+      ? liveRow(a, s, (row) => row.adjustable && !row.limited)
+      : undefined;
+  const direct = quitRow
+    ? button("advice-quit", "通常終了", "Power", a.id, "soft")
+    : lowerRow
+      ? button("advice-lower", "優先度を下げる", "Gauge", a.id, "soft")
+      : "";
   return `<article class="recommendation" data-advice-type="${type}">
     <div class="rec-icon">${emblem}</div><div class="rec-body">
       <div class="rec-labels">${chip(label, type === "storage" ? "blue" : type === "inspect" ? "" : type === "memory" ? "green" : type === "free" ? "orange" : "violet")}${value ? `<b>${value}</b>` : ""}</div>
       <h3>${esc(a.title)}</h3><p>${esc(a.reason)} ${esc(a.next)}</p>
-      <div class="rec-buttons">${button("advice", text, type === "storage" ? "List" : "ArrowUpRight", a.id, "soft")}
-      ${button("advice-rule", "予防ルールを作成", "ShieldCheck", a.id, "quiet")}</div>
+      ${command}${meta}
+      <div class="rec-buttons">${button("advice", text, glyph, a.id, "soft")}
+      ${direct}
+      ${needsConsult(a) ? button("advice-consult", "対処法を調べる / AI に相談", "Sparkles", a.id, "quiet") : ""}
+      ${button("advice-rule", a.suggestedRule?.label || "予防ルールを作成", "ShieldCheck", a.id, "quiet")}</div>
     </div></article>`;
 }
 
@@ -110,8 +172,16 @@ function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>, c
 
 function storagePlan(s: Snapshot, grouped: Advice[], candidates: Advice[]) {
   const n = total(candidates, (a) => a.itemIDs.length);
-  const checks = grouped.filter((a) => a.type !== "storage");
-  return `<section class="panel plan-panel">
+  const strategic = grouped.filter((a) => a.strategic);
+  const checks = grouped.filter((a) => a.type !== "storage" && !a.strategic);
+  return `${
+    strategic.length
+      ? `<section class="panel plan-panel">
+    <div class="panel-title"><h2>全体の方針</h2>${chip("構造的な見直し")}</div>
+    ${strategic.map((a) => suggestion(a, s)).join("")}
+  </section>`
+      : ""
+  }<section class="panel plan-panel">
     <div class="panel-title"><div class="panel-name"><h2>ストレージの整理候補</h2>${ageSelector(s.settings)}</div>
       ${
         n

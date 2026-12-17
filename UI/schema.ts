@@ -163,6 +163,28 @@ export type Settings = {
   notify: boolean;
   menu: boolean;
 };
+export type Trigger =
+  | "storage"
+  | "free"
+  | "memoryFree"
+  | "pressure"
+  | "cpu"
+  | "memoryDelta"
+  | "freeDelta"
+  | "storageDelta"
+  | "schedule";
+export type RuleAction = "notify" | "throttle" | "quit" | "trash";
+export type ScheduleKind = "daily" | "interval";
+export type SuggestedRule = {
+  trigger: Trigger;
+  target: string;
+  owner?: string;
+  action: RuleAction;
+  label: string;
+  threshold?: number;
+  windowMinutes?: number;
+  actionMinAgeDays?: number;
+};
 export type Advice = {
   id: string;
   type: "storage" | "memory" | "cpu" | "inspect" | "free";
@@ -176,19 +198,13 @@ export type Advice = {
   pid?: number;
   signal?: string;
   confidence?: string;
+  suggestedRule?: SuggestedRule;
+  command?: string;
+  tradeoff?: string;
+  sourceUrl?: string;
+  sourceLabel?: string;
+  strategic?: boolean;
 };
-export type Trigger =
-  | "storage"
-  | "free"
-  | "memoryFree"
-  | "pressure"
-  | "cpu"
-  | "memoryDelta"
-  | "freeDelta"
-  | "storageDelta"
-  | "schedule";
-export type RuleAction = "notify" | "throttle" | "quit" | "trash";
-export type ScheduleKind = "daily" | "interval";
 export type Rule = {
   id: string;
   trigger: Trigger;

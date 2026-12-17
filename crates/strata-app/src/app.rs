@@ -504,7 +504,7 @@ impl App {
             .as_ref()
             .map(|scan| scan.items.as_slice())
             .unwrap_or(&[]);
-        let advice = Advice::make(
+        let advice = Advice::make_with_volumes(
             items,
             self.live.as_ref(),
             &self.usage,
@@ -515,6 +515,10 @@ impl App {
             &self.capacity,
             &self.points,
             self.scan.as_ref().and_then(|scan| scan.previous),
+            self.scan
+                .as_ref()
+                .map(|scan| scan.volumes.as_slice())
+                .unwrap_or(&[]),
         );
         self.advice = advice;
         let info = strata_platform::computer_info();

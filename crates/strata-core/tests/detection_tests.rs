@@ -263,6 +263,12 @@ fn growth_advice_fires_only_for_unused_cell_growth() {
     assert_eq!(growth.bytes, Some(2 * GIB));
     assert_eq!(growth.item_ids, vec![cache.id.clone()]);
     assert!(growth.title.contains("2.0 GiB"));
+    let rule = growth.suggested_rule.as_ref().expect("growth rule");
+    assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, kind);
+    assert_eq!(rule.owner.as_deref(), Some("SlowApp"));
+    assert_eq!(rule.label, "急増を監視");
 
     let mut used = usage.clone();
     used.last.insert("SlowApp".to_string(), T - 2 * 86400);
@@ -396,6 +402,11 @@ fn repeated_regeneration_replaces_single_regrowth_advice() {
     assert_eq!(churn.action, AdviceAction::Inspect);
     assert_eq!(churn.confidence.as_deref(), Some("高"));
     assert!(churn.title.contains("繰り返し再生成"));
+    let rule = churn.suggested_rule.as_ref().expect("churn rule");
+    assert_eq!(rule.trigger, RuleTrigger::Schedule);
+    assert_eq!(rule.action, RuleAction::Trash);
+    assert_eq!(rule.action_min_age_days, Some(30));
+    assert_eq!(rule.label, "定期整理ルールを作成");
     assert!(!advice.iter().any(|a| a.id.starts_with("again-")));
 
     let mut only_restored = events.clone();
@@ -577,7 +588,7 @@ fn unused_app_advice_uses_last_use_and_observed_switches() {
     assert_eq!(unused.action, AdviceAction::Inspect);
     assert_eq!(unused.owner.as_deref(), Some("OldApp"));
     assert_eq!(unused.bytes, Some(2 * GIB));
-    assert!(unused.title.contains("90日以上"));
+    assert!(unused.title.contains("90日未使用の OldApp"));
 
     let recent_app = item(
         &case,
@@ -682,6 +693,11 @@ fn idle_memory_advice_needs_low_cpu_and_no_recent_activation() {
     assert_eq!(idle.owner.as_deref(), Some(owner));
     assert_eq!(idle.bytes, Some(2 * GIB));
     assert!(idle.title.contains("メモリを保持"));
+    let rule = idle.suggested_rule.as_ref().expect("idle rule");
+    assert_eq!(rule.trigger, RuleTrigger::Pressure);
+    assert_eq!(rule.action, RuleAction::Quit);
+    assert_eq!(rule.owner.as_deref(), Some(owner));
+    assert_eq!(rule.label, "圧迫時に自動終了");
 
     let mut recent_usage = Usage::default();
     recent_usage.activate(owner, T - 5 * 60);
@@ -768,6 +784,12 @@ fn sustained_background_cpu_advice_needs_a_stretch_and_ignores_foreground_use() 
     assert_eq!(load.action, AdviceAction::Cpu);
     assert_eq!(load.owner.as_deref(), Some(owner));
     assert!(load.reason.contains("12.0%"));
+    let rule = load.suggested_rule.as_ref().expect("background cpu rule");
+    assert_eq!(rule.trigger, RuleTrigger::Cpu);
+    assert_eq!(rule.action, RuleAction::Throttle);
+    assert_eq!(rule.target, owner);
+    assert_eq!(rule.threshold, Some(5.0));
+    assert_eq!(rule.label, "高負荷を自動制限");
 
     let mut foreground = history.clone();
     for sample in foreground.iter_mut() {
@@ -1008,6 +1030,14 @@ fn surge_detects_active_running_app_folder_growth() {
     assert!(surge.reason.contains("1.0 GiB"));
     assert!(surge.reason.contains("3.0 GiB"));
     assert!(surge.reason.contains("1時間"));
+    assert!(!surge.next.contains("キャッシュ設定で上限を確認"));
+    assert!(surge.next.contains("整理コマンド"));
+    let rule = surge.suggested_rule.as_ref().expect("surge rule");
+    assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, Kind::CACHES.as_str());
+    assert_eq!(rule.owner.as_deref(), Some("Active"));
+    assert_eq!(rule.label, "急増を監視");
     assert!(!advice.iter().any(|a| a.id == format!("inspect-{}", cache.id)));
 }
 
@@ -1118,7 +1148,7 @@ fn surge_respects_thresholds_and_exclusions() {
 }
 
 #[test]
-fn surge_emits_at_most_two_largest_and_replaces_generic_heavy_inspect() {
+fn surge_emits_at_most_two_largest_and_generic_heavy_items_are_not_inspected() {
     let case = TempCase::new();
     let item_with_delta = |owner: &str, added: u64| -> StorageItem {
         let mut value = default_item(&case, owner, Kind::CACHES, added + GIB, None, None);
@@ -1144,7 +1174,10 @@ fn surge_emits_at_most_two_largest_and_replaces_generic_heavy_inspect() {
     }
     let large = default_item(&case, "Large", Kind::CACHES, 5 * GIB, None, None);
     let other = make(&[large.clone()]);
-    assert!(other.iter().any(|a| a.id == format!("inspect-{}", large.id)));
+    assert!(!other
+        .iter()
+        .any(|a| a.id == format!("inspect-{}", large.id)));
+    assert!(!other.iter().any(|a| a.action == AdviceAction::Inspect));
 }
 
 #[test]
@@ -1235,7 +1268,8 @@ fn stale_hoard_detects_mostly_untouched_large_folder() {
     assert_eq!(hoard.item_ids, vec![stale.id.clone()]);
     assert_eq!(hoard.bytes, Some(4 * GIB));
     assert_eq!(hoard.confidence.as_deref(), Some("中"));
-    assert!(hoard.title.contains("古いデータが蓄積"));
+    assert!(hoard.title.contains("古いデータ"));
+    assert!(hoard.title.contains("4.0 GiB"));
     assert!(hoard.reason.contains("80%"));
     assert!(hoard.reason.contains("4.0 GiB"));
     assert!(!advice.iter().any(|a| a.id == format!("inspect-{}", stale.id)));
@@ -1254,7 +1288,7 @@ fn stale_hoard_detects_mostly_untouched_large_folder() {
         None,
         false,
         0,
-        4 * GIB - MIB,
+        2 * GIB - MIB,
     );
     assert!(make(&[below])
         .iter()
@@ -1382,6 +1416,13 @@ fn memory_leak_detects_sustained_monotonic_increase() {
     assert!(leak.title.contains("メモリ使用量が増え続けています"));
     assert!(leak.reason.contains("1時間あたり約"));
     assert!(leak.reason.contains("解放されていません"));
+    let rule = leak.suggested_rule.as_ref().expect("leak rule");
+    assert_eq!(rule.trigger, RuleTrigger::MemoryDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, owner);
+    assert_eq!(rule.threshold, Some(2.0));
+    assert_eq!(rule.window_minutes, Some(30));
+    assert_eq!(rule.label, "メモリ急増を監視");
 }
 
 #[test]
@@ -1474,6 +1515,13 @@ fn pressure_spike_detects_jump_before_warning_and_replaces_pressure_advice() {
     assert_eq!(spike.confidence.as_deref(), Some("中"));
     assert!(spike.title.contains("メモリ圧迫の直前に急増"));
     assert!(spike.reason.contains("検知 1 回"));
+    let rule = spike.suggested_rule.as_ref().expect("spike rule");
+    assert_eq!(rule.trigger, RuleTrigger::MemoryDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, owner);
+    assert_eq!(rule.threshold, Some(2.0));
+    assert_eq!(rule.window_minutes, Some(30));
+    assert_eq!(rule.label, "メモリ急増を監視");
     assert!(!advice.iter().any(|a| a.id == "pressure"));
 }
 
@@ -1567,4 +1615,523 @@ fn capacity_history_round_trips_short_json_keys() {
     assert_eq!(value["b"], GIB);
     assert_eq!(value["d"], 3);
     assert_eq!(value["p"], false);
+}
+
+#[test]
+fn package_store_bundles_frequently_used_global_caches_with_commands_and_monitoring_rule() {
+    let case = TempCase::new();
+    let uv = item(
+        &case,
+        "uv",
+        Kind::PYTHON,
+        2560 * MIB,
+        None,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    let npm = item(
+        &case,
+        "npm ストア",
+        Kind::NPM,
+        1900 * MIB,
+        None,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    let bun = item(
+        &case,
+        "Bun",
+        Kind::BUN,
+        300 * MIB,
+        None,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    let yarn_small = item(
+        &case,
+        "Yarn",
+        Kind::YARN,
+        200 * MIB,
+        None,
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    let uv_data = item(
+        &case,
+        "uv",
+        Kind::PYTHON,
+        2 * GIB,
+        Some(case.path_string("uv-data")),
+        Some("data".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        0,
+    );
+    let advice = make(&[yarn_small, npm.clone(), uv_data, bun.clone(), uv.clone()]);
+    let packaged = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("package-store"))
+        .expect("package store advice");
+    assert_eq!(packaged.id, "package-store");
+    assert_eq!(packaged.action, AdviceAction::Inspect);
+    assert_eq!(
+        packaged.item_ids,
+        vec![uv.id.clone(), npm.id.clone(), bun.id.clone()]
+    );
+    assert_eq!(packaged.bytes, Some(4760 * MIB));
+    assert_eq!(packaged.kind.as_deref(), Some(Kind::PYTHON.as_str()));
+    assert_eq!(
+        packaged.title,
+        format!("パッケージキャッシュ {} を空ける（3 件）", number(4760 * MIB))
+    );
+    assert_eq!(
+        packaged.command.as_deref(),
+        Some("uv cache prune && npm cache clean --force && bun pm cache rm")
+    );
+    assert!(packaged.reason.contains("uv 2.5 GiB"));
+    assert!(packaged.reason.contains("npm ストア 1.9 GiB"));
+    assert!(packaged.next.contains("uv cache prune"));
+    assert!(packaged.next.contains("npm cache clean --force"));
+    assert!(packaged.next.contains("bun pm cache rm"));
+    assert!(packaged.next.contains("再ダウンロード"));
+    let rule = packaged.suggested_rule.as_ref().expect("package store rule");
+    assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, Kind::PYTHON.as_str());
+    assert_eq!(rule.owner, None);
+    assert_eq!(rule.threshold, Some(2.0));
+    assert_eq!(rule.window_minutes, Some(1440));
+    assert_eq!(rule.label, "キャッシュ増加を監視");
+
+    let single = item(
+        &case,
+        "npm ストア",
+        Kind::NPM,
+        3 * GIB,
+        Some(case.path_string("npm-single")),
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    let single_advice = make(&[single]);
+    let packaged = single_advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("package-store"))
+        .expect("single package store");
+    assert!(packaged.title.contains("npm ストア"));
+    assert!(!packaged.title.contains("件"));
+
+    let below = item(
+        &case,
+        "uv",
+        Kind::PYTHON,
+        1536 * MIB,
+        Some(case.path_string("uv-small")),
+        None,
+        Some(Cleanup::Cache),
+        None,
+        Some(T - 3600),
+        Some(T - 3600),
+        None,
+        false,
+        0,
+        0,
+    );
+    assert!(make(&[below])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("package-store")));
+}
+
+#[test]
+fn simulator_advice_bundles_devices_and_skips_stale_hoard_duplicates() {
+    let case = TempCase::new();
+    let first = item(
+        &case,
+        "Simulator",
+        Kind::SIMULATORS,
+        3 * GIB,
+        Some(case.path_string("sim-a")),
+        Some("端末 A".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        2560 * MIB,
+    );
+    let second = item(
+        &case,
+        "Simulator",
+        Kind::SIMULATORS,
+        2 * GIB,
+        Some(case.path_string("sim-b")),
+        Some("端末 B".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        0,
+    );
+    let advice = make(&[second.clone(), first.clone()]);
+    let simulators = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("simulators"))
+        .expect("simulator advice");
+    assert_eq!(simulators.id, "simulators");
+    assert_eq!(simulators.action, AdviceAction::Inspect);
+    assert_eq!(
+        simulators.item_ids,
+        vec![first.id.clone(), second.id.clone()]
+    );
+    assert_eq!(simulators.bytes, Some(5 * GIB));
+    assert_eq!(
+        simulators.title,
+        format!("シミュレータ {} を整理・軽量化する（2 件）", number(5 * GIB))
+    );
+    assert_eq!(
+        simulators.command.as_deref(),
+        Some("xcrun simctl delete unavailable")
+    );
+    assert_eq!(
+        simulators.source_url.as_deref(),
+        Some("https://github.com/MobAI-App/simslim")
+    );
+    assert!(simulators.next.contains("simslim"));
+    assert!(simulators.reason.contains(&number(5 * GIB)));
+    assert!(simulators.reason.contains(&number(2560 * MIB)));
+    assert!(simulators
+        .next
+        .contains("xcrun simctl delete unavailable"));
+    let rule = simulators.suggested_rule.as_ref().expect("simulator rule");
+    assert_eq!(rule.trigger, RuleTrigger::Storage);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, Kind::SIMULATORS.as_str());
+    assert_eq!(rule.threshold, Some(6.0));
+    assert_eq!(rule.label, "シミュレータ容量を監視");
+    assert!(!advice
+        .iter()
+        .any(|a| a.signal.as_deref() == Some("stale-hoard")));
+
+    let single_quiet = item(
+        &case,
+        "Simulator",
+        Kind::SIMULATORS,
+        5 * GIB,
+        Some(case.path_string("sim-c")),
+        Some("端末 C".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        0,
+    );
+    assert!(make(&[single_quiet])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("simulators")));
+    let single_stale = item(
+        &case,
+        "Simulator",
+        Kind::SIMULATORS,
+        5 * GIB,
+        Some(case.path_string("sim-d")),
+        Some("端末 D".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        GIB,
+    );
+    let single_advice = make(&[single_stale]);
+    let simulators = single_advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("simulators"))
+        .expect("single simulator advice");
+    assert!(simulators.title.contains("Simulator"));
+    assert!(!simulators.title.contains("件"));
+}
+
+#[test]
+fn stale_hoard_expands_tool_kinds_and_skips_browser_caches() {
+    let case = TempCase::new();
+    let chrome = item(
+        &case,
+        "Google Chrome",
+        Kind::CACHES,
+        5 * GIB,
+        Some(case.path_string("chrome-cache")),
+        Some("Chrome キャッシュ".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        4 * GIB,
+    );
+    let chrome_advice = make(&[chrome]);
+    assert!(chrome_advice.iter().all(|a| a.action != AdviceAction::Inspect));
+
+    let mise = item(
+        &case,
+        "mise",
+        Kind::TOOLS,
+        9 * GIB,
+        Some(case.path_string("mise-installs")),
+        Some("installs".to_string()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        5 * GIB,
+    );
+    let advice = make(&[mise]);
+    let hoard = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("stale-hoard"))
+        .expect("mise stale hoard");
+    assert!(hoard.next.contains("mise prune"));
+    let rule = hoard.suggested_rule.as_ref().expect("stale hoard rule");
+    assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
+    assert_eq!(rule.action, RuleAction::Notify);
+    assert_eq!(rule.target, Kind::TOOLS.as_str());
+    assert_eq!(rule.owner.as_deref(), Some("mise"));
+    assert_eq!(rule.label, "増加を監視");
+
+    let docker = item(
+        &case,
+        "Docker",
+        Kind::CACHES,
+        4 * GIB,
+        Some(case.path_string("docker-cache")),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        3 * GIB,
+    );
+    let docker_advice = make(&[docker]);
+    let hoard = docker_advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("stale-hoard"))
+        .expect("docker stale hoard");
+    assert!(hoard.next.contains("docker system prune"));
+
+    let model = item(
+        &case,
+        "Ollama",
+        Kind::MODELS,
+        4 * GIB,
+        Some(case.path_string("ollama-models")),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        0,
+        3 * GIB,
+    );
+    let model_advice = make(&[model]);
+    assert!(model_advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("stale-hoard"))
+        .unwrap()
+        .next
+        .contains("ローカルモデル"));
+
+    for (owner, kind) in [
+        ("Rust", Kind::TOOLS),
+        ("Podman", Kind::VIRTUAL),
+        ("SomeApp", Kind::SUPPORT),
+    ] {
+        let value = item(
+            &case,
+            owner,
+            kind,
+            4 * GIB,
+            Some(case.path_string(&format!("{owner}-data"))),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            0,
+            3 * GIB,
+        );
+        let advice = make(&[value]);
+        assert!(
+            advice
+                .iter()
+                .any(|a| a.signal.as_deref() == Some("stale-hoard")),
+            "{owner} should produce stale-hoard"
+        );
+    }
+}
+
+#[test]
+fn unused_app_fallback_uses_90_day_inactivity_and_skips_system_apps() {
+    let case = TempCase::new();
+    let app = |owner: &str, file: &str, bytes: u64, idle90: u64| -> StorageItem {
+        let mut value = item(
+            &case,
+            owner,
+            Kind::APPLICATION,
+            bytes,
+            Some(case.path_string(file)),
+            None,
+            None,
+            Some(app_source(&format!("com.test.{owner}"))),
+            None,
+            None,
+            None,
+            false,
+            0,
+            0,
+        );
+        value.inactive_bytes = Some(InactiveBytes {
+            at_least90d: idle90,
+            ..InactiveBytes::default()
+        });
+        value
+    };
+    let old = app("OldApp", "OldApp.app", 2 * GIB, 2 * GIB);
+    let advice = make(&[old]);
+    let unused = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("unused-app"))
+        .expect("unused fallback");
+    assert_eq!(unused.owner.as_deref(), Some("OldApp"));
+    assert!(unused.title.contains("90日未使用の OldApp"));
+    assert!(unused.reason.contains("90日以上参照・更新なし"));
+
+    let partial = app("PartialApp", "PartialApp.app", 2 * GIB, GIB);
+    assert!(make(&[partial])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("unused-app")));
+    let small = app("SmallApp", "SmallApp.app", 500 * MIB, 500 * MIB);
+    assert!(make(&[small])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("unused-app")));
+    let xcode = app("Xcode", "Xcode.app", 4 * GIB, 4 * GIB);
+    assert!(make(&[xcode])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("unused-app")));
+    let safari = app("Safari", "Safari.app", 2 * GIB, 2 * GIB);
+    assert!(make(&[safari])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("unused-app")));
+    let mut system = app("Custom", "Custom.app", 2 * GIB, 2 * GIB);
+    system.path = format!("/System/Applications/{}/Custom.app", "Custom");
+    system.id = sha256_key(&format!("{}\0{}\0{}", system.path, system.kind.as_str(), system.owner));
+    assert!(make(&[system])
+        .iter()
+        .all(|a| a.signal.as_deref() != Some("unused-app")));
+}
+
+#[test]
+fn suggested_rule_serializes_camel_case_fields() {
+    let case = TempCase::new();
+    let cache = default_item(&case, "SlowApp", Kind::CACHES, 3 * GIB, None, None);
+    let owner_key = cache.owner_key();
+    let kind = Kind::CACHES.as_str().to_string();
+    let old = CapacityDay::new(
+        T - 10 * 86400,
+        "test",
+        false,
+        vec![CapacityCell::new(&owner_key, "SlowApp", &kind, GIB, 2, false)],
+    );
+    let latest = CapacityDay::new(
+        T,
+        "test",
+        false,
+        vec![CapacityCell::new(&owner_key, "SlowApp", &kind, 3 * GIB, 2, false)],
+    );
+    let mut usage = Usage::default();
+    usage.last.insert("SlowApp".to_string(), T - 40 * 86400);
+    let advice = make_full(
+        &[cache],
+        None,
+        &usage,
+        &CapacityHistory::new(vec![old, latest]),
+        &[],
+        &[],
+        None,
+        None,
+        T,
+    );
+    let growth = advice
+        .iter()
+        .find(|a| a.signal.as_deref() == Some("growth"))
+        .expect("growth advice");
+    let value = serde_json::to_value(growth).unwrap();
+    let rule = &value["suggestedRule"];
+    assert_eq!(rule["trigger"], "storageDelta");
+    assert_eq!(rule["target"], kind);
+    assert_eq!(rule["owner"], "SlowApp");
+    assert_eq!(rule["action"], "notify");
+    assert_eq!(rule["label"], "急増を監視");
+    assert!(rule.get("threshold").is_none());
+    assert!(rule.get("windowMinutes").is_none());
+    assert!(rule.get("actionMinAgeDays").is_none());
 }

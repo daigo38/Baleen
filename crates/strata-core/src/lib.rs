@@ -10,6 +10,7 @@ pub mod discovery;
 pub mod file_kinds;
 pub mod live;
 pub mod local;
+pub mod playbooks;
 pub mod report;
 pub mod runtime_index;
 pub mod scanner;
@@ -22,6 +23,7 @@ pub use actions::{
 pub use analysis::{
     evidence_for, initial_last_for_schedule, Advice, AdviceAction, EvidenceRange, PlanMetric,
     PressureEvidence, PressureGroup, Rule, RuleAction, RuleEvaluator, RuleTrigger, ScheduleKind,
+    SuggestedRule,
 };
 pub use app_request::AppRequest;
 pub use catalog::{Catalog, Partition, Tool};
