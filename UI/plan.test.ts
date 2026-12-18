@@ -4,9 +4,18 @@ import {
   consultSearchUrl,
   consultSheet,
   exportSheet,
+  externalStorageSheet,
+  offloadSheet,
 } from "./details";
 import { GiB, MiB } from "./model";
-import { planMetrics, planPage, planRanking } from "./plan";
+import { page } from "./pages";
+import {
+  adviceProcessRow,
+  offloadableItems,
+  planMetrics,
+  planPage,
+  planRanking,
+} from "./plan";
 import type { Advice, DataItem, ProcessRow, Snapshot } from "./schema";
 
 function action(type: Advice["type"], extra: Partial<Advice> = {}): Advice {
@@ -276,8 +285,8 @@ test("package-store and simulators signals, bundled inspect buttons, and suggest
   expect(html).toContain("シミュレータ");
   expect(html).toContain("キャッシュ増加を監視");
   expect(html).toContain("オートメーションを作成");
-  expect(html.match(/対象を確認/g)).toHaveLength(2);
-  expect(html.match(/詳細を見る/g)).toHaveLength(1);
+  expect(html.match(/対象を確認/g)).toHaveLength(3);
+  expect(html).not.toContain("詳細を見る");
   expect(html).toContain('data-action="advice-rule" data-value="package"');
 });
 test("strategic advice, candidates, and checks share one ordered storage panel with its own signal label", () => {
@@ -449,15 +458,19 @@ test("consult sheet falls back to kind or title when owner is missing", () => {
     expect(sheet.body).not.toContain("まだありません");
   }
 });
-test("storage cards move cleanup items to trash directly and inspect cards add it when eligible", () => {
+test("storage and inspect cards with scan items show inspection and direct trash", () => {
   const s = sample();
   s.scan!.items = [
     dataItem("one", "cache"),
     dataItem("large", "dependencies"),
     dataItem("plain"),
+    dataItem("stale"),
+    dataItem("external"),
+    dataItem("cloud"),
   ];
   s.plans.storage = [
     action("storage", { id: "cleanup", itemIDs: ["one"], bytes: GiB }),
+    action("storage", { id: "bundle", itemIDs: ["one", "large"], bytes: GiB, kind: "pnpm" }),
     action("inspect", {
       id: "package",
       signal: "package-store",
@@ -472,21 +485,62 @@ test("storage cards move cleanup items to trash directly and inspect cards add i
       itemIDs: ["plain"],
       bytes: GiB,
     }),
+    action("inspect", {
+      id: "stale-hoard",
+      signal: "stale-hoard",
+      owner: "LogApp",
+      itemIDs: ["stale"],
+      bytes: GiB,
+    }),
+    action("inspect", {
+      id: "offload",
+      signal: "offload",
+      strategic: true,
+      itemIDs: ["external"],
+      bytes: GiB,
+    }),
+    action("inspect", {
+      id: "cloud-offload",
+      signal: "cloud-offload",
+      strategic: true,
+      itemIDs: ["cloud"],
+      bytes: GiB,
+    }),
+    action("inspect", { id: "no-items", signal: "playbook", itemIDs: [] }),
+    action("inspect", { id: "missing-item", signal: "playbook", itemIDs: ["absent"] }),
   ];
   const html = planPage(s, "storage");
-  expect(html).toContain('data-action="advice-trash" data-value="cleanup"');
-  expect(html).toContain('data-action="advice-trash" data-value="package"');
-  expect(html).not.toContain('data-action="advice-trash" data-value="plain-inspect"');
-  expect(html).not.toContain('data-action="advice" data-value="cleanup"');
+  for (const id of [
+    "cleanup",
+    "bundle",
+    "package",
+    "plain-inspect",
+    "stale-hoard",
+    "offload",
+    "cloud-offload",
+  ]) {
+    expect(html).toContain(`data-action="advice-trash" data-value="${id}"`);
+    expect(html).toContain(`class="button soft red" data-action="advice-trash" data-value="${id}"`);
+  }
+  expect(html).not.toContain('data-action="advice-trash" data-value="no-items"');
+  expect(html).not.toContain('data-action="advice-trash" data-value="missing-item"');
+  expect(html).toContain('data-action="advice" data-value="cleanup"');
+  expect(html).toContain('class="button " data-action="advice" data-value="cleanup"');
+  expect(html).toContain('class="button " data-action="advice" data-value="bundle"');
+  expect(html).toContain("対象を確認");
   expect(html).toContain('data-action="advice" data-value="package"');
-  expect(html).toContain("詳細を見る");
+  expect(html).not.toContain("詳細を見る");
   expect(html).toContain("ゴミ箱へ移動");
   expect(html).toContain("AI に相談");
 
   s.scan!.items = [dataItem("large")];
   const withoutCleanup = planPage(s, "storage");
-  expect(withoutCleanup).not.toContain('data-action="advice-trash" data-value="package"');
-  expect(withoutCleanup).toContain('data-action="advice-trash" data-value="cleanup"');
+  expect(withoutCleanup).toContain('data-action="advice-trash" data-value="package"');
+  expect(withoutCleanup).toContain('data-action="advice-trash" data-value="bundle"');
+  expect(withoutCleanup).not.toContain('data-action="advice-trash" data-value="cleanup"');
+  expect(withoutCleanup).not.toContain('data-action="advice-trash" data-value="plain-inspect"');
+  expect(withoutCleanup).toContain('data-action="advice" data-value="package"');
+  expect(withoutCleanup).toContain('data-action="advice" data-value="cleanup"');
 });
 test("any memory card with a terminable process offers direct quit", () => {
   const s = sample();
@@ -537,6 +591,59 @@ test("live advice cards offer direct quit and lower-priority actions when safe",
   s.live!.rows[1].adjustable = false;
   s.plans.cpu = [action("cpu", { id: "bg", signal: "background-cpu", owner: "BusyApp" })];
   expect(planPage(s, "cpu")).not.toContain('data-action="advice-lower"');
+});
+test("cpu cards show lower-priority and direct quit together when both are safe", () => {
+  const s = sample();
+  s.live!.rows = [
+    { ...processRow("BusyApp", 400 * MiB, 25), adjustable: true, limited: false, terminable: true },
+  ];
+  s.plans.cpu = [action("cpu", { id: "bg", signal: "background-cpu", owner: "BusyApp" })];
+  const html = planPage(s, "cpu");
+  expect(html).toContain('class="button " data-action="advice" data-value="bg"');
+  expect(html).toContain("プロセスを確認");
+  expect(html).toContain('class="button soft orange" data-action="advice-lower" data-value="bg"');
+  expect(html).toContain("優先度を下げる");
+  expect(html).toContain('class="button soft red" data-action="advice-quit" data-value="bg"');
+  expect(html).toContain("通常終了");
+
+  s.live!.rows[0].limited = true;
+  const limited = planPage(s, "cpu");
+  expect(limited).not.toContain('data-action="advice-lower"');
+  expect(limited).toContain('class="button soft red" data-action="advice-quit" data-value="bg"');
+
+  s.live!.rows[0].limited = false;
+  s.live!.rows[0].adjustable = false;
+  const fixed = planPage(s, "cpu");
+  expect(fixed).not.toContain('data-action="advice-lower"');
+  expect(fixed).toContain('class="button soft red" data-action="advice-quit" data-value="bg"');
+});
+test("inspect cards without item ids or kind omit the inspection button", () => {
+  const s = sample();
+  s.plans.storage = [action("inspect", { id: "no-target", signal: "playbook" })];
+  const html = planPage(s, "storage");
+  expect(html).not.toContain('data-action="advice"');
+  expect(html).toContain('data-action="advice-consult" data-value="no-target"');
+  expect(html).toContain('data-action="advice-rule" data-value="no-target"');
+
+  s.plans.storage = [action("inspect", { id: "by-kind", kind: "Python" })];
+  expect(planPage(s, "storage")).toContain('data-action="advice" data-value="by-kind"');
+});
+test("adviceProcessRow selects the highest-CPU or highest-memory eligible process", () => {
+  const s = sample();
+  s.live!.rows = [
+    processRow("App", 2 * GiB, 5),
+    { ...processRow("App", GiB, 30), pid: 43 },
+    { ...processRow("App", 3 * GiB, 1), pid: 44, adjustable: false },
+  ];
+  const cpuAdvice = action("cpu", { owner: "App" });
+  const memoryAdvice = action("memory", { owner: "App" });
+  s.live!.rows.forEach((row) => {
+    row.terminable = true;
+  });
+  expect(adviceProcessRow(cpuAdvice, s, true)?.pid).toBe(43);
+  expect(adviceProcessRow(memoryAdvice, s, false)?.pid).toBe(44);
+  expect(adviceProcessRow(action("cpu", {}), s, true)).toBeUndefined();
+  expect(adviceProcessRow(action("storage", { owner: "App" }), s, true)).toBeUndefined();
 });
 test("simulators advice lists devices with sizes, status chips, and erase/delete actions", () => {
   const s = sample();
@@ -595,4 +702,324 @@ test("simulators advice lists devices with sizes, status chips, and erase/delete
 
   s.simulators = [];
   expect(planPage(s, "storage")).not.toContain('<div class="sim-list">');
+});
+test("recommendation prose joins reason and next without stray spaces", () => {
+  const s = sample();
+  s.plans.storage = [
+    action("inspect", { id: "reason-only", reason: "根拠だけ", next: "" }),
+    action("inspect", { id: "next-only", reason: "", next: "手順だけ" }),
+  ];
+  const html = planPage(s, "storage");
+  expect(html).toContain("<p>根拠だけ</p>");
+  expect(html).toContain("<p>手順だけ</p>");
+  expect(html).not.toContain("<p>根拠だけ </p>");
+  expect(html).not.toContain("<p> 手順だけ</p>");
+});
+test("recommendation actions use default, soft, and semantic soft button styles", () => {
+  const s = sample();
+  s.live!.rows = [
+    { ...processRow("Browser", GiB, 2), terminable: true },
+    processRow("Worker", 200 * MiB, 21),
+  ];
+  s.scan!.items = [dataItem("large", "dependencies")];
+
+  const storage = planPage(s, "storage");
+  expect(storage).not.toContain('data-action="advice-trash" data-value="storage"');
+  expect(storage).toContain('class="button " data-action="advice" data-value="storage"');
+  expect(storage).toContain('class="button " data-action="advice" data-value="inspect"');
+  expect(storage).toContain('class="button " data-action="advice" data-value="free"');
+  expect(storage).toContain('class="button soft" data-action="advice-consult" data-value="storage"');
+  expect(storage).toContain(
+    'class="button soft green" data-action="advice-rule" data-value="storage"',
+  );
+
+  s.plans.storage[1] = action("inspect", { id: "inspect", itemIDs: ["large"], bytes: 10 * GiB });
+  const inspect = planPage(s, "storage");
+  expect(inspect).toContain('class="button soft red" data-action="advice-trash" data-value="inspect"');
+  expect(inspect).toContain('class="button " data-action="advice" data-value="inspect"');
+
+  const memory = planPage(s, "memory");
+  expect(memory).toContain('class="button soft red" data-action="advice-quit" data-value="memory"');
+  expect(memory).toContain('class="button " data-action="advice" data-value="memory"');
+  expect(memory).toContain('class="button soft" data-action="advice-consult" data-value="memory"');
+  expect(memory).toContain(
+    'class="button soft green" data-action="advice-rule" data-value="memory"',
+  );
+
+  const cpu = planPage(s, "cpu");
+  expect(cpu).toContain('class="button soft orange" data-action="advice-lower" data-value="cpu"');
+  expect(cpu).toContain('class="button " data-action="advice" data-value="cpu"');
+  expect(cpu).toContain('class="button soft" data-action="advice-consult" data-value="cpu"');
+  expect(cpu).toContain('class="button soft green" data-action="advice-rule" data-value="cpu"');
+
+  s.plans.memory = [];
+  s.plans.cpu = [];
+  expect(planPage(s, "memory")).toContain(
+    'class="button soft green" data-action="new-trigger" data-value="pressure"',
+  );
+  expect(planPage(s, "cpu")).toContain(
+    'class="button soft green" data-action="new-trigger" data-value="cpu"',
+  );
+});
+test("offloadable inspect cards offer external storage offload even before registration", () => {
+  const s = sample();
+  s.scan!.items = [
+    dataItem("cleanup", "cache"),
+    dataItem("plain"),
+    dataItem("external"),
+    dataItem("cloud"),
+  ];
+  s.plans.storage = [
+    action("storage", { id: "cleanup-card", itemIDs: ["cleanup"], bytes: GiB }),
+    action("inspect", { id: "offload", signal: "offload", itemIDs: ["external"], bytes: GiB }),
+    action("inspect", { id: "cloud", signal: "cloud-offload", itemIDs: ["cloud"], bytes: GiB }),
+    action("inspect", { id: "non-cleanup", signal: "orphan", itemIDs: ["plain"], bytes: GiB }),
+    action("inspect", {
+      id: "cleanup-inspect",
+      signal: "package-store",
+      itemIDs: ["cleanup"],
+      bytes: GiB,
+    }),
+    action("inspect", { id: "missing", signal: "playbook", itemIDs: ["absent"] }),
+  ];
+  expect(s.settings.externalStorages).toBeUndefined();
+  const html = planPage(s, "storage");
+  for (const id of ["offload", "cloud", "non-cleanup"]) {
+    expect(html).toContain(`class="button soft violet" data-action="advice-offload" data-value="${id}"`);
+    expect(html).toContain("外部ストレージに退避");
+  }
+  expect(html).not.toContain('data-action="advice-offload" data-value="cleanup-card"');
+  expect(html).not.toContain('data-action="advice-offload" data-value="cleanup-inspect"');
+  expect(html).not.toContain('data-action="advice-offload" data-value="missing"');
+
+  expect(
+    offloadableItems(action("inspect", { signal: "package-store", itemIDs: ["cleanup"] }), s),
+  ).toEqual([]);
+  expect(
+    offloadableItems(action("inspect", { signal: "offload", itemIDs: ["cleanup"] }), s).map(
+      (i) => i.id,
+    ),
+  ).toEqual(["cleanup"]);
+  expect(offloadableItems(action("storage", { itemIDs: ["plain"] }), s)).toEqual([]);
+  expect(
+    offloadableItems(action("inspect", { signal: "orphan", itemIDs: ["plain"] }), s).map(
+      (i) => i.id,
+    ),
+  ).toEqual(["plain"]);
+});
+test("external storage sheet renders guidance, detected candidates, and registered storages", () => {
+  const s = sample();
+  s.home = "/Users/me";
+  s.settings.externalStorages = [
+    { id: "st-ssd", name: "作業用 SSD", kind: "ssd", path: "/Volumes/Work" },
+  ];
+  s.detectedStorages = [
+    { name: "外付け SSD", kind: "ssd", path: "/Volumes/External", free: 500 * GiB, total: 1000 * GiB },
+    { name: "登録済み", kind: "ssd", path: "/Volumes/Work" },
+    {
+      name: "iCloud Drive",
+      kind: "cloud",
+      path: "/Users/me/Library/Mobile Documents",
+      provider: "iCloud",
+      supportsEvict: true,
+    },
+    {
+      name: "Dropbox",
+      kind: "cloud",
+      path: "/Users/me/Dropbox",
+      provider: "Dropbox",
+      supportsEvict: false,
+    },
+  ];
+
+  const ssd = externalStorageSheet(s, "ssd", 3);
+  expect(ssd.title).toBe("外部ストレージ設定");
+  expect(ssd.body).toContain(
+    "選択した 3 件を退避するには、先に外部ストレージ（SSD またはクラウド）を登録してください。",
+  );
+  expect(ssd.body).toContain("外付け SSD のおすすめ構成");
+  expect(ssd.body).toContain("APFS フォーマット・USB4 / Thunderbolt 接続の SSD を推奨");
+  expect(ssd.body).toContain("作業用 SSD");
+  expect(ssd.body).toContain("/Volumes/Work");
+  expect(ssd.body).toContain("外付け SSD");
+  expect(ssd.body).toContain('data-action="remove-external-storage" data-value="st-ssd"');
+  expect(ssd.body).toContain(
+    'data-action="register-detected-storage" data-value="/Volumes/External" data-kind="ssd" data-name="外付け SSD"',
+  );
+  expect(ssd.body).toContain("空き 500 GiB");
+  expect(ssd.body).not.toContain('data-value="/Volumes/Work" data-kind');
+  expect(ssd.body).not.toContain("iCloud Drive");
+  expect(ssd.body).not.toContain("クラウドストレージのおすすめ構成");
+  expect(ssd.foot).toContain('data-action="close"');
+  expect(ssd.foot).toContain("閉じる");
+  expect(ssd.foot).toContain(
+    'class="button primary" data-action="pick-external-storage" data-value="ssd"',
+  );
+  expect(ssd.foot).toContain("SSD のフォルダを選んで登録");
+
+  const cloud = externalStorageSheet(s, "cloud");
+  expect(cloud.body).toContain("クラウドストレージのおすすめ構成");
+  expect(cloud.body).toContain(
+    "写真・書類・過去アーカイブなど、複数端末から参照したいデータに最適",
+  );
+  expect(cloud.body).toContain(
+    "iCloud Drive・Google Drive・Dropbox・OneDrive の FileProvider（ストリーミング / オンラインのみ）同期フォルダを推奨",
+  );
+  expect(cloud.body).toContain(
+    "移動後、アップロード完了とローカル複製の解放（ダウンロードを削除）で内蔵 SSD の空きが増えます",
+  );
+  expect(cloud.body).toContain("iCloud Drive");
+  expect(cloud.body).toContain("クラウド");
+  expect(cloud.body).toContain('<span class="chip green">オンライン解放対応</span>');
+  expect(cloud.body).toContain('<span class="chip ">同期フォルダ</span>');
+  expect(cloud.body).toContain(
+    'data-action="register-detected-storage" data-value="/Users/me/Library/Mobile Documents" data-kind="cloud" data-name="iCloud Drive"',
+  );
+  expect(cloud.body).toContain("登録済みの外部ストレージ");
+  expect(cloud.body).not.toContain("外付け SSD のおすすめ構成");
+  expect(cloud.body).not.toContain('data-value="/Volumes/External" data-kind');
+  expect(cloud.body).not.toContain("選択した 3 件");
+  expect(cloud.body).not.toContain("この Mac でクラウド同期フォルダが未検出です");
+  expect(cloud.foot).toContain(
+    'class="button primary" data-action="pick-external-storage" data-value="cloud"',
+  );
+  expect(cloud.foot).toContain("クラウドフォルダを選んで登録");
+
+  s.detectedStorages = [];
+  const unconfigured = externalStorageSheet(s, "cloud");
+  expect(unconfigured.body).toContain("この Mac でクラウド同期フォルダが未検出です");
+  expect(unconfigured.body).toContain(
+    "iCloud Drive を有効にするか、Google Drive / Dropbox / OneDrive の同期フォルダを作成して下から選択してください。",
+  );
+  expect(unconfigured.body).not.toContain("検出されたクラウド");
+});
+test("offload sheet shows a single destination summary and multiple storage choices", () => {
+  const s = sample();
+  s.home = "/Users/me";
+  const ssd = { id: "ssd-id", name: "作業用 SSD", kind: "ssd" as const, path: "/Volumes/Work" };
+  const cloud = {
+    id: "cloud-id",
+    name: "iCloud Drive",
+    kind: "cloud" as const,
+    path: "/Users/me/iCloud",
+  };
+  const items = [dataItem("one", "cache"), dataItem("two")];
+  const all = new Set(items.map((i) => i.id));
+
+  s.settings.externalStorages = [ssd];
+  const single = offloadSheet(items, s, all, ssd.id);
+  expect(single.title).toBe("外部ストレージに退避");
+  expect(single.style).toBe("wide");
+  expect(single.body).toContain("退避先: 作業用 SSD");
+  expect(single.body).toContain("外付け SSD");
+  expect(single.body).toContain("/Volumes/Work");
+  expect(single.body).toContain('data-action="external-storage-sheet"');
+  expect(single.body).not.toContain('data-action="select-offload-storage"');
+  expect(single.body).toContain('data-check="one" checked');
+  expect(single.body).toContain('data-check="two" checked');
+  expect(single.body).toContain("2 / 2 件");
+  expect(single.body).toContain("2 GiB");
+  expect(single.body).toContain("Strata Offload");
+  expect(single.body).toContain(
+    "外付け SSD の「Strata Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
+  );
+  expect(single.body).not.toContain("ローカル複製の解放");
+  expect(single.foot).toContain('data-action="run-offload"');
+  expect(single.foot).toContain("作業用 SSD に退避");
+
+  const partial = offloadSheet(items, s, new Set(["one"]), ssd.id);
+  expect(partial.body).toContain("1 / 2 件");
+  expect(partial.foot).toContain('data-action="run-offload"');
+  const none = offloadSheet(items, s, new Set(), ssd.id);
+  expect(none.foot).not.toContain('data-action="run-offload"');
+
+  s.settings.externalStorages = [ssd, cloud];
+  const multiple = offloadSheet(items, s, all, cloud.id);
+  expect(multiple.body).toContain('data-action="select-offload-storage" data-value="ssd-id"');
+  expect(multiple.body).toContain('data-action="select-offload-storage" data-value="cloud-id"');
+  expect(multiple.body).toContain('aria-pressed="true"');
+  expect(multiple.body).toContain('aria-pressed="false"');
+  expect(multiple.body).toContain("クラウド");
+  expect(multiple.body).toContain("~/iCloud");
+  expect(multiple.body).toContain(
+    "クラウド同期フォルダの「Strata Offload」へ移動し、対応サービスではローカル複製の解放を試みます。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
+  );
+  expect(multiple.body).not.toContain("すぐに内蔵 SSD の空き容量が増えます");
+  expect(multiple.body).toContain('data-action="external-storage-sheet"');
+  expect(multiple.body).not.toContain("退避先: 作業用 SSD");
+  expect(multiple.foot).toContain("iCloud Drive に退避");
+});
+test("external storage symlink preference renders in the modal, settings page, and offload sheet", () => {
+  const s = sample();
+  s.home = "/Users/me";
+  const linked = {
+    id: "link-id",
+    name: "リンク SSD",
+    kind: "ssd" as const,
+    path: "/Volumes/Link",
+    symlink: true,
+  };
+  const plain = {
+    id: "plain-id",
+    name: "通常 SSD",
+    kind: "ssd" as const,
+    path: "/Volumes/Plain",
+    symlink: false,
+  };
+  const cloud = {
+    id: "cloud-id",
+    name: "iCloud Drive",
+    kind: "cloud" as const,
+    path: "/Users/me/iCloud",
+    symlink: true,
+  };
+  s.settings.externalStorages = [linked, plain];
+
+  const modal = externalStorageSheet(s, "ssd");
+  expect(modal.body).toContain(
+    'data-action="toggle-external-storage-symlink" data-value="link-id" checked>元の場所にシンボリックリンクを残す',
+  );
+  expect(modal.body).toContain(
+    'data-action="toggle-external-storage-symlink" data-value="plain-id" >元の場所にシンボリックリンクを残す',
+  );
+
+  const settings = page("settings", s);
+  expect(settings).toContain(
+    'data-action="toggle-external-storage-symlink" data-value="link-id" checked>元の場所にシンボリックリンクを残す',
+  );
+  expect(settings).toContain(
+    'data-action="toggle-external-storage-symlink" data-value="plain-id" >元の場所にシンボリックリンクを残す',
+  );
+  expect(settings).toContain('data-action="remove-external-storage" data-value="link-id"');
+
+  const items = [dataItem("one", "cache")];
+  const all = new Set(items.map((i) => i.id));
+
+  s.settings.externalStorages = [linked];
+  const linkedSingle = offloadSheet(items, s, all, linked.id);
+  expect(linkedSingle.body).toContain('<span class="chip blue">リンク維持</span>');
+  expect(linkedSingle.body).toContain(
+    "外付け SSD の「Strata Offload」フォルダへ移動し、元の場所にシンボリックリンクを残します（SSD 接続中は元のパスのまま参照できます）。",
+  );
+  expect(linkedSingle.body).not.toContain("移動後は元の場所から削除され");
+
+  s.settings.externalStorages = [plain];
+  const plainSingle = offloadSheet(items, s, all, plain.id);
+  expect(plainSingle.body).not.toContain("リンク維持");
+  expect(plainSingle.body).toContain(
+    "外付け SSD の「Strata Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
+  );
+
+  s.settings.externalStorages = [plain, cloud];
+  const mixed = offloadSheet(items, s, all, cloud.id);
+  expect(mixed.body.match(/リンク維持/g)?.length).toBe(1);
+  expect(mixed.body).toContain(
+    "クラウド同期フォルダの「Strata Offload」へ移動し、元の場所にシンボリックリンクを残します。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
+  );
+  expect(mixed.body).not.toContain("対応サービスではローカル複製の解放を試みます");
+
+  const cloudChoice = mixed.body.split('data-value="cloud-id"')[1] ?? "";
+  expect(cloudChoice).toContain("リンク維持");
+  const ssdChoice = mixed.body.split('data-value="plain-id"')[1] ?? "";
+  expect(ssdChoice.split("</button>")[0]).not.toContain("リンク維持");
 });

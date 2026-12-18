@@ -26,16 +26,7 @@ pub struct TempCase {
 }
 
 impl TempCase {
-    pub fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "Strata-tests-{}-{nanos}-{n}",
-            std::process::id()
-        ));
+    fn create(root: PathBuf) -> Self {
         let folder = root.join("sandbox");
         let checkpoint = root.join("recycle");
         fs::create_dir_all(&folder).unwrap();
@@ -49,6 +40,30 @@ impl TempCase {
             folder,
             checkpoint,
         }
+    }
+
+    pub fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        Self::create(std::env::temp_dir().join(format!(
+            "Strata-tests-{}-{nanos}-{n}",
+            std::process::id()
+        )))
+    }
+
+    pub fn new_in_home() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        Self::create(PathBuf::from(home()).join(format!(
+            ".Strata-tests-{}-{nanos}-{n}",
+            std::process::id()
+        )))
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {

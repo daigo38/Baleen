@@ -2,9 +2,10 @@ use crate::app::{event_values, App, ResultMessage};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use strata_core::{
-    delete_simulator, epoch, erase_simulator, initial_last_for_schedule, physical_directory,
-    subpath, Activity, Discovery, Failure, Inspector, PlanMetric, Rule, RuleAction, RuleTrigger,
-    SamplePoint, StorageItem,
+    cloud_provider_for_path, delete_simulator, epoch, erase_simulator,
+    initial_last_for_schedule, leaf, new_uuid, physical_directory, subpath, Activity, Discovery,
+    ExternalStorage, ExternalStorageKind, Failure, Inspector, PlanMetric, Rule, RuleAction,
+    RuleTrigger, SamplePoint, StorageItem,
 };
 use crate::app::UserEvent;
 use strata_core::storage::Kind;
@@ -264,6 +265,166 @@ impl App {
                 "check-update" => self.start_update_check(),
                 "install-update" => self.start_update_install(),
                 "add-folder" => self.add_folder(),
+                "add-external-storage" => {
+                    let kind = match obj.get("kind").and_then(Value::as_str).unwrap_or("ssd") {
+                        "cloud" => ExternalStorageKind::Cloud,
+                        _ => ExternalStorageKind::Ssd,
+                    };
+                    let symlink_value = obj.get("symlink").and_then(Value::as_bool);
+                    let provided = obj
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| value.replace('\\', "/"));
+                    let raw = match provided {
+                        Some(path) => path,
+                        None => {
+                            let title = if kind == ExternalStorageKind::Ssd {
+                                "外付け SSD の保存先を選択"
+                            } else {
+                                "クラウドストレージのフォルダを選択"
+                            };
+                            let Some(selected) =
+                                rfd::FileDialog::new().set_title(title).pick_folder()
+                            else {
+                                return Ok(());
+                            };
+                            selected.to_string_lossy().replace('\\', "/")
+                        }
+                    };
+                    let Some(path) = physical_directory(&raw) else {
+                        return Err(Failure::new(
+                            "選択したフォルダにアクセスできません。場所とアクセス権を確認してください。",
+                        ));
+                    };
+                    let requested_name = obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string);
+                    let provider = if kind == ExternalStorageKind::Ssd {
+                        Some("ssd".to_string())
+                    } else {
+                        cloud_provider_for_path(&path).map(str::to_string)
+                    };
+                    let mut config = self.settings.clone();
+                    let storage_id = if let Some(existing) = config
+                        .external_storages
+                        .iter_mut()
+                        .find(|storage| storage.path == path)
+                    {
+                        existing.kind = kind;
+                        existing.provider = provider;
+                        if let Some(name) = requested_name {
+                            existing.name = name;
+                        }
+                        if let Some(symlink) = symlink_value {
+                            existing.symlink = symlink;
+                        }
+                        existing.id.clone()
+                    } else {
+                        let name = requested_name.unwrap_or_else(|| {
+                            let leaf_name = leaf(&path);
+                            if leaf_name.is_empty() {
+                                path.clone()
+                            } else {
+                                leaf_name
+                            }
+                        });
+                        let symlink =
+                            symlink_value.unwrap_or(kind == ExternalStorageKind::Ssd);
+                        let storage = ExternalStorage {
+                            id: new_uuid(),
+                            name,
+                            kind,
+                            path,
+                            provider,
+                            symlink,
+                        };
+                        let id = storage.id.clone();
+                        config.external_storages.push(storage);
+                        id
+                    };
+                    self.store.write(&config, "settings")?;
+                    self.settings = config;
+                    self.refresh(false, false, false);
+                    self.emit("message", "外部ストレージを登録しました。".to_string());
+                    self.emit("external-storage-added", storage_id);
+                }
+                "remove-external-storage" => {
+                    if id.is_empty() {
+                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                    }
+                    let mut config = self.settings.clone();
+                    let before = config.external_storages.len();
+                    config.external_storages.retain(|storage| storage.id != id);
+                    if config.external_storages.len() == before {
+                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                    }
+                    self.store.write(&config, "settings")?;
+                    self.settings = config;
+                    self.refresh(false, false, false);
+                }
+                "toggle-external-storage-symlink" => {
+                    if id.is_empty() {
+                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                    }
+                    let mut config = self.settings.clone();
+                    let Some(storage) = config
+                        .external_storages
+                        .iter_mut()
+                        .find(|storage| storage.id == id)
+                    else {
+                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                    };
+                    storage.symlink = obj
+                        .get("symlink")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!storage.symlink);
+                    self.store.write(&config, "settings")?;
+                    self.settings = config;
+                    self.refresh(false, false, false);
+                }
+                "offload" => {
+                    let storage_id = obj
+                        .get("storageId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let Some(destination) = self
+                        .settings
+                        .external_storages
+                        .iter()
+                        .find(|storage| storage.id == storage_id)
+                        .cloned()
+                    else {
+                        return Err(Failure::new(
+                            "退避先の外部ストレージが見つかりません。登録を確認してください。",
+                        ));
+                    };
+                    if ids.is_empty() {
+                        return Err(Failure::new("退避する項目を選択してください。"));
+                    }
+                    let mut items: Vec<StorageItem> = Vec::new();
+                    for item_id in &ids {
+                        if items.iter().any(|existing| &existing.id == item_id) {
+                            continue;
+                        }
+                        let Some(item) = self
+                            .scan
+                            .as_ref()
+                            .and_then(|scan| scan.items.iter().find(|item| &item.id == item_id))
+                            .cloned()
+                        else {
+                            return Err(Failure::new(
+                                "対象が見つかりません。スキャン結果を確認してください。",
+                            ));
+                        };
+                        items.push(item);
+                    }
+                    self.start_offload(items, destination)?;
+                }
                 "rule" => {
                     let Some(rule_value) = obj.get("rule") else {
                         return Err(Failure::new("オートメーションを選択してください。"));

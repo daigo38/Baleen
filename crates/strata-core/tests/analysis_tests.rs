@@ -554,7 +554,10 @@ fn storage_advice_orders_strategic_then_urgent_then_impact() {
             .position(|a| a.id == id)
             .unwrap_or_else(|| panic!("missing {id}"))
     };
-    assert!(index("strategy-offload") < index("strategy-cloud"));
+    assert!(
+        storage.iter().all(|a| a.id != "strategy-offload"),
+        "strategy-offload should not be emitted: {storage:?}"
+    );
     assert!(index("strategy-cloud") < index("disk-free"));
     assert!(index("disk-free") < index("simulators"));
     assert!(index("simulators") < index("package-store"));

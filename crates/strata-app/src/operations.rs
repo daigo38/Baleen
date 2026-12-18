@@ -3,9 +3,9 @@ use ahash::AHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use strata_core::{
-    compact, epoch, new_uuid, number, Activity, CleanupService, DeleteAction, Failure, Inspector,
-    LocalStore, PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension,
-    StorageItem,
+    compact, epoch, new_uuid, number, Activity, CleanupService, DeleteAction, ExternalStorage,
+    ExternalStorageKind, Failure, Inspector, LocalStore, OffloadOutcome, OffloadService,
+    PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension, StorageItem,
 };
 
 impl App {
@@ -160,6 +160,129 @@ impl App {
                 history_available,
             });
         });
+    }
+
+    pub(crate) fn start_offload(
+        &mut self,
+        items: Vec<StorageItem>,
+        destination: ExternalStorage,
+    ) -> Result<(), Failure> {
+        if items.is_empty() {
+            return Err(Failure::new("退避する項目を選択してください。"));
+        }
+        if self.acting || self.reviewing {
+            return Err(Failure::new("別の処理を実行中です。"));
+        }
+        if self.scanner.is_some() {
+            return Err(Failure::new("スキャンが終わってからお試しください。"));
+        }
+        if self.testing {
+            return Err(Failure::new("この操作は利用できません。"));
+        }
+        self.acting = true;
+        let destination_name = destination.name.clone();
+        let destination_kind = destination.kind.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let outcome = OffloadService::new().offload_items(&items, &destination, |event| {
+                let (reply, receiver) = std::sync::mpsc::channel();
+                if proxy
+                    .send_event(UserEvent::AppendHistory {
+                        event: event.clone(),
+                        reply,
+                    })
+                    .is_err()
+                {
+                    return Err(Failure::new("履歴を保存できません。"));
+                }
+                match receiver.recv() {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(Failure::new("履歴を保存できません。")),
+                }
+            });
+            let _ = proxy.send_event(UserEvent::OffloadDone {
+                destination_name,
+                destination_kind,
+                outcome,
+            });
+        });
+        Ok(())
+    }
+
+    pub(crate) fn handle_offload_done(
+        &mut self,
+        destination_name: &str,
+        destination_kind: ExternalStorageKind,
+        outcome: OffloadOutcome,
+    ) {
+        self.acting = false;
+        if !outcome.moved_ids.is_empty() {
+            if let Some(scan) = &mut self.scan {
+                scan.comparison = None;
+                scan.items.retain(|item| !outcome.moved_ids.contains(&item.id));
+            }
+            if let Some(scan) = self.scan.clone() {
+                self.save(&scan, "scan");
+                self.scan_version = self.store.scan_version();
+                self.emit("scan", scan);
+            }
+        }
+        self.refresh(false, false, false);
+        let moved = outcome.moved_ids.len();
+        let failed = outcome.failed;
+        let message = if outcome.history_error {
+            format!(
+                "履歴に書き込めなかったため、残りの退避を中止しました。{} 件を退避しました。",
+                moved
+            )
+        } else if destination_kind == ExternalStorageKind::Cloud && moved > 0 {
+            if outcome.pending_sync == 0 && outcome.evicted > 0 && failed == 0 {
+                format!(
+                    "{} 件を{}へ退避し、ローカル複製を解放しました（{}）。",
+                    moved,
+                    destination_name,
+                    number(outcome.moved_bytes)
+                )
+            } else if failed == 0 {
+                format!(
+                    "{} 件を{}へ移動しました（{}）。アップロード完了後にローカル複製が解放されると内蔵 SSD の空きが増えます。",
+                    moved,
+                    destination_name,
+                    number(outcome.moved_bytes)
+                )
+            } else {
+                format!(
+                    "{} 件を{}へ移動しました（{}）。アップロード完了後に空きが増えます。{} 件は退避できませんでした。",
+                    moved,
+                    destination_name,
+                    number(outcome.moved_bytes),
+                    failed
+                )
+            }
+        } else if moved == 0 && failed > 0 {
+            outcome
+                .failures
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "退避できませんでした。".to_string())
+        } else if failed == 0 {
+            format!(
+                "{} 件を{}へ退避しました（{}）。",
+                moved,
+                destination_name,
+                number(outcome.moved_bytes)
+            )
+        } else {
+            format!(
+                "{} 件を{}へ退避しました（{}）。{} 件は退避できませんでした。",
+                moved,
+                destination_name,
+                number(outcome.moved_bytes),
+                failed
+            )
+        };
+        self.emit("done", ResultMessage::new(message, None));
     }
 
     pub(crate) fn auto_trash(&mut self, rule_title: String, items: Vec<StorageItem>) {

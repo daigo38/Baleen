@@ -152,10 +152,29 @@ export type Evidence = {
     peakAt: number;
   }[];
 };
+export type ExternalStorageKind = "ssd" | "cloud";
+export type ExternalStorage = {
+  id: string;
+  name: string;
+  kind: ExternalStorageKind;
+  path: string;
+  provider?: string;
+  symlink?: boolean;
+};
+export type DetectedStorage = {
+  name: string;
+  kind: ExternalStorageKind;
+  path: string;
+  free?: number;
+  total?: number;
+  provider?: string;
+  supportsEvict?: boolean;
+};
 export type Settings = {
   folders: string[];
   ignore: string[];
   automaticSelection?: string[];
+  externalStorages?: ExternalStorage[];
   guardHistory: boolean;
   pins?: string[];
   interval: number;
@@ -293,6 +312,7 @@ export type Snapshot = {
   events: Activity[];
   limits: Limit[];
   simulators?: SimulatorDevice[];
+  detectedStorages?: DetectedStorage[];
   samples: Point[];
   guardPoints: Point[];
   evidence: Evidence;
@@ -337,6 +357,7 @@ export type Event =
   | { type: "inspect-item"; payload: string }
   | { type: "inspect-process"; payload: ProcessRow }
   | { type: "reviewing"; payload: string[] }
+  | { type: "external-storage-added"; payload?: string | { id?: string; storageId?: string } }
   | { type: "update"; payload: UpdateState };
 
 declare global {

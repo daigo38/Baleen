@@ -35,22 +35,72 @@ const signalLabels: Record<string, string> = {
 };
 
 export function trashableItems(a: Advice, s: Snapshot) {
-  return (s.scan?.items ?? []).filter(
-    (item) => a.itemIDs.includes(item.id) && !!item.cleanup,
-  );
+  return (s.scan?.items ?? []).filter((item) => a.itemIDs.includes(item.id));
 }
 
-function liveRow(a: Advice, s: Snapshot, predicate: (row: ProcessRow) => boolean) {
-  if (a.type !== "memory" && a.type !== "cpu") return undefined;
+export function offloadableItems(a: Advice, s: Snapshot) {
+  if (a.type !== "inspect") return [];
+  const items = trashableItems(a, s);
+  return items.length > 0 &&
+    (a.signal === "offload" ||
+      a.signal === "cloud-offload" ||
+      items.some((i) => !i.cleanup))
+    ? items
+    : [];
+}
+
+export function adviceProcessRow(
+  a: Advice,
+  s: Snapshot,
+  lower: boolean,
+): ProcessRow | undefined {
+  if ((a.type !== "memory" && a.type !== "cpu") || !a.owner) return undefined;
   const rows = (s.live?.rows ?? []).filter(
-    (row) => row.owner === a.owner && predicate(row),
+    (row) =>
+      row.owner === a.owner && (lower ? row.adjustable && !row.limited : row.terminable),
   );
-  if (!rows.length) return undefined;
-  return [...rows].sort((left, right) =>
-    a.type === "cpu"
-      ? (right.cpu ?? 0) - (left.cpu ?? 0)
-      : right.memory - left.memory,
+  return rows.sort((left, right) =>
+    lower ? (right.cpu ?? 0) - (left.cpu ?? 0) : right.memory - left.memory,
   )[0];
+}
+
+function adviceButtons(a: Advice, s: Snapshot) {
+  const type = a.type;
+  const inspectable =
+    type === "free" ||
+    type === "memory" ||
+    type === "cpu" ||
+    ((type === "storage" || type === "inspect") && (a.itemIDs.length > 0 || !!a.kind));
+  const inspect = inspectable
+    ? button(
+        "advice",
+        type === "free"
+          ? "推移を見る"
+          : type === "memory" || type === "cpu"
+            ? "プロセスを確認"
+            : "対象を確認",
+        "ArrowUpRight",
+        a.id,
+        "",
+      )
+    : "";
+  const trash =
+    (type === "storage" || type === "inspect") && trashableItems(a, s).length > 0
+      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft red")
+      : "";
+  const offload =
+    offloadableItems(a, s).length > 0
+      ? button("advice-offload", "外部ストレージに退避", "HardDrive", a.id, "soft violet")
+      : "";
+  const lower =
+    type === "cpu" && adviceProcessRow(a, s, true)
+      ? button("advice-lower", "優先度を下げる", "Gauge", a.id, "soft orange")
+      : "";
+  const quit =
+    (type === "memory" || type === "cpu") && adviceProcessRow(a, s, false)
+      ? button("advice-quit", "通常終了", "Power", a.id, "soft red")
+      : "";
+  return [inspect, trash, offload, lower, quit].filter(Boolean).join("");
 }
 
 function playbookMeta(a: Advice) {
@@ -74,35 +124,9 @@ function suggestion(a: Advice, s: Snapshot) {
       : kind
         ? badge(kind, 0, 21)
         : ownerIcon(a.owner || "", s.icons, false, 34);
-  const bundled = type === "inspect" && a.itemIDs.length > 1;
-  const text =
-    type === "free"
-      ? "推移を見る"
-      : type === "storage" || bundled
-        ? "対象を確認"
-        : type === "inspect"
-          ? "詳細を見る"
-          : "プロセスを確認";
-  const glyph = type === "storage" || bundled ? "List" : "ArrowUpRight";
   const value = a.bytes ? size(a.bytes) : "";
   const meta = playbookMeta(a);
-  const quitRow =
-    a.type === "memory" ? liveRow(a, s, (row) => row.terminable) : undefined;
-  const lowerRow =
-    a.type === "cpu" ? liveRow(a, s, (row) => row.adjustable && !row.limited) : undefined;
-  const direct = quitRow
-    ? button("advice-quit", "通常終了", "Power", a.id, "soft")
-    : lowerRow
-      ? button("advice-lower", "優先度を下げる", "Gauge", a.id, "soft")
-      : "";
-  const primary =
-    type === "storage"
-      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft")
-      : button("advice", text, glyph, a.id, "soft");
-  const inspectTrash =
-    type === "inspect" && trashableItems(a, s).length > 0
-      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft")
-      : "";
+  const actions = adviceButtons(a, s);
   const simList =
     a.signal === "simulators" && s.simulators?.length
       ? `<div class="sim-list">${[...s.simulators]
@@ -126,13 +150,11 @@ function suggestion(a: Advice, s: Snapshot) {
   return `<article class="recommendation" data-advice-type="${type}">
     <div class="rec-icon">${emblem}</div><div class="rec-body">
       ${labels}
-      <h3>${esc(a.title)}</h3><p>${esc(a.reason)} ${esc(a.next)}</p>
+      <h3>${esc(a.title)}</h3><p>${[a.reason, a.next].filter(Boolean).map(esc).join(" ")}</p>
       ${simList}${meta}
-      <div class="rec-buttons">${primary}
-      ${direct}
-      ${inspectTrash}
-      ${button("advice-consult", "AI に相談", "Sparkles", a.id, "quiet")}
-      ${button("advice-rule", a.suggestedRule?.label || "オートメーションを作成", "ShieldCheck", a.id, "quiet")}</div>
+      <div class="rec-buttons">${actions}
+      ${button("advice-consult", "AI に相談", "Sparkles", a.id, "soft")}
+      ${button("advice-rule", a.suggestedRule?.label || "オートメーションを作成", "ShieldCheck", a.id, "soft green")}</div>
     </div></article>`;
 }
 
@@ -306,7 +328,7 @@ function livePlan(s: Snapshot, metric: LiveMetric, items: Advice[]) {
     memory ? "メモリの圧迫を監視" : "CPU の高負荷を監視",
     "ShieldCheck",
     memory ? "pressure" : "cpu",
-    "soft",
+    "soft green",
   );
   const advice = items.length
     ? items.map((a) => suggestion(a, s)).join("")

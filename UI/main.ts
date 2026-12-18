@@ -5,6 +5,8 @@ import type {
   Contents,
   DataItem,
   Event,
+  ExternalStorage,
+  ExternalStorageKind,
   Live,
   Metric,
   Mode,
@@ -26,7 +28,14 @@ import { scope, sections } from "./map";
 import type { Scope } from "./map";
 import { highlight } from "./diagram";
 import { page } from "./pages";
-import { planPage, planMetrics, updatePlanReadings } from "./plan";
+import {
+  adviceProcessRow,
+  offloadableItems,
+  planPage,
+  planMetrics,
+  trashableItems,
+  updatePlanReadings,
+} from "./plan";
 import { attrs, button, empty, esc, glyphButton, icon } from "./visual";
 import {
   axesMenu,
@@ -42,11 +51,13 @@ import {
   buildConsultPrompt,
   consultSheet,
   evidenceSheet,
+  externalStorageSheet,
   exportSheet,
   folderSheet,
   inspectSelection,
   itemSheet,
   note,
+  offloadSheet,
   processQuestion,
   processSheet,
   reviewSheet,
@@ -95,6 +106,9 @@ let showSearch = false,
 let review: Review | undefined;
 let checked = new Set<string>(),
   selection: DataItem[] = [];
+let externalStorageKind: ExternalStorageKind = "ssd";
+let offloadStorageId = "";
+let pendingOffloadItems: DataItem[] = [];
 const basket = new Set<string>();
 const rawItems = () => s.scan?.items || [];
 const byID = (id: string) => rawItems().find((i) => i.id === id);
@@ -106,6 +120,8 @@ type Layer =
   | { name: "process"; row: ProcessRow }
   | { name: "folder"; contents: Contents; limit: number; idle: number }
   | { name: "rule"; rule: Rule }
+  | { name: "external-storage" }
+  | { name: "offload" }
   | {
       name: "review" | "waiting" | "acting" | "browsing" | "choose" | "ignored" | "pins" | "generic";
       sheet?: Sheet;
@@ -253,6 +269,10 @@ function sheetData(l: Layer): Sheet {
       return selectionReview(selection, s, checked);
     case "review":
       return reviewSheet(review!, s);
+    case "external-storage":
+      return externalStorageSheet(s, externalStorageKind, pendingOffloadItems.length);
+    case "offload":
+      return offloadSheet(selection, s, checked, offloadStorageId);
     default:
       return l.sheet!;
   }
@@ -326,6 +346,8 @@ function closeSheet(cancelReview = true) {
   dialog.close();
   dialog.replaceChildren();
   review = undefined;
+  pendingOffloadItems = [];
+  offloadStorageId = "";
   hovering = false;
   highlight();
 }
@@ -425,6 +447,25 @@ function findAdvice(id: string) {
       .find((a) => a.id === id)
   );
 }
+function preferredStorage(storages: ExternalStorage[], signal?: string) {
+  if (signal === "cloud-offload")
+    return storages.find((st) => st.kind === "cloud") ?? storages[0];
+  if (signal === "offload") return storages.find((st) => st.kind === "ssd") ?? storages[0];
+  return storages[0];
+}
+function continuePendingOffload(addedId = "") {
+  const storages = s.settings.externalStorages ?? [];
+  if (!pendingOffloadItems.length || !storages.length) return;
+  selection = pendingOffloadItems;
+  checked = new Set(selection.map((i) => i.id));
+  pendingOffloadItems = [];
+  offloadStorageId = storages.find((st) => st.id === addedId)?.id ?? storages[0].id;
+  const active = layer();
+  if (active?.name === "external-storage") {
+    layers[layers.length - 1] = { name: "offload" };
+    drawSheet();
+  } else push({ name: "offload" });
+}
 function copyText(text: string, message = "コピーしました。") {
   if (!text) return;
   const native = !!(window.ipc?.postMessage || window.webkit?.messageHandlers?.host?.postMessage);
@@ -451,15 +492,9 @@ function copyConsultPrompt(id: string) {
 }
 function confirmAdviceProcess(id: string, lower: boolean) {
   const item = findAdvice(id);
-  if (!item?.owner) return;
-  const rows = (s.live?.rows ?? []).filter(
-    (row) => row.owner === item.owner && (lower ? row.adjustable && !row.limited : row.terminable),
-  );
-  if (!rows.length) return;
-  rows.sort((left, right) =>
-    lower ? (right.cpu ?? 0) - (left.cpu ?? 0) : right.memory - left.memory,
-  );
-  info(processQuestion(rows[0], lower));
+  if (!item) return;
+  const row = adviceProcessRow(item, s, lower);
+  if (row) info(processQuestion(row, lower));
 }
 function handleAdvice(id: string, rule = false) {
   const item = findAdvice(id);
@@ -472,18 +507,12 @@ function handleAdvice(id: string, rule = false) {
     push({ name: "changes", by: "owner", limit: 24 });
     return;
   }
-  if (item.type === "storage") {
-    choose(rawItems().filter((i) => item.itemIDs.includes(i.id)));
-    return;
-  }
-  if (item.type === "inspect") {
+  if (item.type === "storage" || item.type === "inspect") {
     const matches = item.itemIDs
       .map(byID)
       .filter((i): i is DataItem => !!i);
-    if (item.itemIDs.length > 1 && matches.length) {
-      if (matches.every((i) => !!i.cleanup)) {
-        choose(matches);
-      } else if (matches.every((i) => i.owner === matches[0].owner)) {
+    if (matches.length > 1) {
+      if (matches.every((i) => i.owner === matches[0].owner)) {
         const first = matches[0];
         metric(
           "storage",
@@ -495,10 +524,11 @@ function handleAdvice(id: string, rule = false) {
       } else {
         push({ name: "item", item: matches[0] });
       }
-      return;
+    } else if (matches[0]) {
+      push({ name: "item", item: matches[0] });
+    } else if (item.kind) {
+      metric("storage", [{ key: "kind", value: item.kind }], true);
     }
-    const match = matches[0] ?? byID(item.itemIDs[0]);
-    if (match) push({ name: "item", item: match });
     return;
   }
   const active = s.live?.rows.some((p) => p.owner === item.owner);
@@ -927,9 +957,26 @@ function click(action: string, value: string, el: HTMLElement) {
     case "advice-trash": {
       const item = findAdvice(value);
       if (!item) break;
-      choose(
-        rawItems().filter((i) => item.itemIDs.includes(i.id) && !!i.cleanup),
-      );
+      choose(trashableItems(item, s));
+      break;
+    }
+    case "advice-offload": {
+      const item = findAdvice(value);
+      if (!item) break;
+      const items = offloadableItems(item, s);
+      if (!items.length) break;
+      const storages = s.settings.externalStorages ?? [];
+      if (!storages.length) {
+        pendingOffloadItems = items;
+        externalStorageKind = item.signal === "cloud-offload" ? "cloud" : "ssd";
+        push({ name: "external-storage" });
+      } else {
+        pendingOffloadItems = [];
+        selection = items;
+        checked = new Set(items.map((i) => i.id));
+        offloadStorageId = preferredStorage(storages, item.signal)?.id ?? storages[0].id;
+        push({ name: "offload" });
+      }
       break;
     }
     case "advice-quit":
@@ -1039,6 +1086,40 @@ function click(action: string, value: string, el: HTMLElement) {
       closeSheet();
       send("add-folder");
       break;
+    case "external-storage-sheet":
+      pendingOffloadItems = [];
+      push({ name: "external-storage" });
+      break;
+    case "external-storage-tab":
+      externalStorageKind = value === "cloud" ? "cloud" : "ssd";
+      drawSheet(true);
+      break;
+    case "pick-external-storage":
+      send("add-external-storage", { kind: value === "cloud" ? "cloud" : "ssd" });
+      break;
+    case "register-detected-storage":
+      send("add-external-storage", {
+        kind: el.dataset.kind || "ssd",
+        name: el.dataset.name || "",
+        path: value,
+      });
+      break;
+    case "remove-external-storage":
+      send("remove-external-storage", { id: value });
+      break;
+    case "toggle-external-storage-symlink":
+      break;
+    case "select-offload-storage":
+      offloadStorageId = value;
+      drawSheet(true);
+      break;
+    case "run-offload": {
+      const ids = [...checked];
+      if (!ids.length || !offloadStorageId) break;
+      busy("外部ストレージに退避中", "acting");
+      send("offload", { ids, storageId: offloadStorageId });
+      break;
+    }
     case "automatic-folder":
     case "linked-folders":
     case "remove-folder":
@@ -1205,6 +1286,10 @@ document.addEventListener("change", (event) => {
     setChartPage(el.dataset.pageAxis, Number(el.value));
     return;
   }
+  if (el.dataset.action === "toggle-external-storage-symlink") {
+    send("toggle-external-storage-symlink", { id: el.dataset.value, symlink: el.checked });
+    return;
+  }
   const id = el.dataset.check;
   if (id) {
     if (el.checked) checked.add(id);
@@ -1325,7 +1410,18 @@ window.strataEvent = (e: Event) => {
       if (!("simulators" in e.payload)) delete s.simulators;
       Object.assign(s, e.payload);
       const active = layer();
-      if (active && ["pins", "item", "ignored"].includes(active.name)) drawSheet(true);
+      if (
+        active?.name === "external-storage" &&
+        pendingOffloadItems.length > 0 &&
+        (s.settings.externalStorages ?? []).length > 0
+      ) {
+        continuePendingOffload();
+      } else if (
+        active &&
+        ["pins", "item", "ignored", "external-storage", "offload"].includes(active.name)
+      ) {
+        drawSheet(true);
+      }
       if (v.page !== "map" || !v.frozen) render();
       break;
     }
@@ -1378,6 +1474,20 @@ window.strataEvent = (e: Event) => {
         });
       }
       break;
+    case "external-storage-added": {
+      const payload = e.payload;
+      const addedId =
+        typeof payload === "string"
+          ? payload
+          : payload && typeof payload === "object"
+            ? payload.storageId ?? payload.id ?? ""
+            : "";
+      if (layer()?.name === "external-storage") {
+        if (pendingOffloadItems.length) continuePendingOffload(addedId);
+        else drawSheet(true);
+      }
+      break;
+    }
     case "done":
       complete();
       if (e.payload.page) navigate(e.payload.page);

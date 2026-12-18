@@ -495,9 +495,9 @@ impl Advice {
                     format!("{days}日")
                 };
                 let tip = if again.cleanup == Some(Cleanup::Dependencies) {
-                    "使っている依存パッケージは残し、プロジェクト全体の増加を監視します。"
+                    "使う依存パッケージは残し、増加を監視します。"
                 } else {
-                    "定期的に使うデータは残し、保存期間や容量の上限を設定してください。"
+                    "使うデータは残し、保存期間や容量の上限を設定してください。"
                 };
                 inspect_advice.push(Advice {
                     id: format!("again-{}", again.id),
@@ -610,9 +610,9 @@ impl Advice {
                 };
                 let next = match primary.cleanup {
                     Some(Cleanup::Dependencies) => {
-                        "再開時に依存パッケージを入れ直します。使う予定のあるプロジェクトは残してください。"
+                        "再開時に依存パッケージを入れ直すため、使うプロジェクトは残してください。"
                     }
-                    _ => "次回のビルドで再生成します。古い出力の増加をルールで監視できます。",
+                    _ => "次回のビルドで再生成します。",
                 };
                 (
                     "clean-workspace".to_string(),
@@ -629,8 +629,7 @@ impl Advice {
                 (
                     "clean-cache".to_string(),
                     title,
-                    "次回の利用時にキャッシュを作り直します。同じ種類の増加を監視できます。"
-                        .to_string(),
+                    "次回の利用時に再作成されます。".to_string(),
                     "古いキャッシュを定期整理",
                 )
             };
@@ -706,7 +705,7 @@ impl Advice {
                 if let Some(range) = &evidence.free_disk {
                     if range.samples > 1 {
                         reason.push_str(&format!(
-                            " 直近24時間の記録で最も少なかったときは {} でした。",
+                            " 24時間の最小は {} です。",
                             number(range.minimum_bytes)
                         ));
                     }
@@ -716,7 +715,7 @@ impl Advice {
                     AdviceAction::Free,
                     "空き容量を回復し、スナップショットと急減を確認する",
                     reason,
-                    "ローカルスナップショットと増えた項目を確認し、余裕があるうちに気づける通知を設定します。",
+                    "ローカルスナップショットと増えた項目を確認し、空き容量の急減を監視します。",
                 );
                 advice.command = Some("tmutil listlocalsnapshots /".to_string());
                 advice.suggested_rule = Some(SuggestedRule {
@@ -781,11 +780,10 @@ impl Advice {
                             action: AdviceAction::Cpu,
                             title: format!("{} の負荷を確認", process.owner),
                             reason: format!(
-                                "{} が直近の計測で CPU 全体の {:.1}% を使用しました。",
+                                "{} の CPU 使用率は直近の計測で {:.1}% です。",
                                 process.name, cpu
                             ),
-                            next: "一時的な負荷か推移を確認し、バックグラウンド処理なら優先度を下げられます。"
-                                .to_string(),
+                            next: "負荷が続く場合は優先度を下げられます。".to_string(),
                             owner: Some(process.owner.clone()),
                             kind: None,
                             item_ids: Vec::new(),
@@ -871,11 +869,11 @@ fn pressure_advice(
     };
     let guidance = |owner: &str| -> &'static str {
         if owner == "Simulator" {
-            "検証が終わった端末を確認し、同時起動する端末を減らします。"
+            "不要な端末を終了し、同時起動を減らしてください。"
         } else if owner == "Google Chrome" {
-            "Chrome のタスクマネージャで重いタブや拡張機能を確認し、不要なものだけ閉じます。"
+            "タスクマネージャーで重いタブや拡張機能を確認してください。"
         } else {
-            "作業を保存し、使っていないプロセスの終了を検討してください。"
+            "作業を保存し、不要なプロセスは終了してください。"
         }
     };
     let historical = evidence
@@ -893,7 +891,7 @@ fn pressure_advice(
         } else {
             let footprint: u64 = rows.iter().map(|row| row.memory).sum();
             format!(
-                " 現在 {} プロセスが {} を使用しています。",
+                " {} プロセスが {} を使用しています。",
                 rows.len(),
                 number(footprint)
             )
@@ -904,7 +902,7 @@ fn pressure_advice(
             action: AdviceAction::Memory,
             title: format!("{} のメモリ使用量を確認", owner),
             reason: format!(
-                "過去24時間の警告・危険時は正常時より中央値が {} 高く、最大 {} でした。{}",
+                "警告・危険時の中央値は正常時より {} 高く、最大 {} です。{}",
                 number(diff as u64),
                 number(group.peak),
                 context
@@ -951,7 +949,7 @@ fn pressure_advice(
     } else {
         let footprint: u64 = rows.iter().map(|row| row.memory).sum();
         format!(
-            " 現在 {} プロセスが {} を使用しています。",
+            " {} プロセスが {} を使用しています。",
             rows.len(),
             number(footprint)
         )
@@ -961,7 +959,7 @@ fn pressure_advice(
         action: AdviceAction::Memory,
         title: format!("{} のメモリ使用量を確認", owner),
         reason: format!(
-            "メモリプレッシャーが上がっています。現在の推定使用量は {} です。{}",
+            "メモリの圧迫が強まり、現在の推定使用量は {} です。{}",
             number(value),
             context
         ),

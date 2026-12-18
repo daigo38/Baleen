@@ -17,17 +17,18 @@ pub mod scanner;
 pub mod storage;
 
 pub use actions::{
-    delete_simulator, erase_simulator, list_simulators, new_uuid, parse_simctl_devices,
-    run_automation_script, valid_simulator_udid, Activity, CleanupService, DeleteAction,
-    DeleteOutcome, FinderTrash, Limit, ProcessPolicy, Recycler, Review, ReviewLine,
-    SimulatorDevice, TrashAction, TrashOutcome, TrashRecord,
+    delete_simulator, erase_simulator, evict_cloud_path, list_simulators, new_uuid,
+    parse_simctl_devices, run_automation_script, valid_simulator_udid, Activity, CleanupService,
+    DeleteAction, DeleteOutcome, FinderTrash, Limit, OffloadOutcome, OffloadService,
+    ProcessPolicy, Recycler, Review, ReviewLine, SimulatorDevice, TrashAction, TrashOutcome,
+    TrashRecord,
 };
 pub use analysis::{
     evidence_for, initial_last_for_schedule, Advice, AdviceAction, EvidenceRange, PlanMetric,
     PressureEvidence, PressureGroup, Rule, RuleAction, RuleEvaluator, RuleTrigger, ScheduleKind,
     SuggestedRule,
 };
-pub use app_request::AppRequest;
+pub use app_request::{is_terminable_app, is_user_app_path, AppRequest};
 pub use catalog::{Catalog, Partition, Tool};
 pub use classification::{Classification, Confidence, Entity, LabelSource, Labels, NodeDependencies, ProjectContext};
 pub use detection::{
@@ -54,8 +55,9 @@ pub use report::{
 pub use runtime_index::{RuntimeIndex, RuntimeMatch};
 pub use scanner::StorageScanner;
 pub use storage::{
-    Bucket, Change, Cleanup, Comparison, InactiveBytes, Kind, ScanProgress, ScanResult, Settings,
-    StorageItem, Volume,
+    cloud_provider_for_path, detect_external_storages, supports_cloud_evict, Bucket, Change,
+    Cleanup, Comparison, DetectedStorage, ExternalStorage, ExternalStorageKind, InactiveBytes,
+    Kind, ScanProgress, ScanResult, Settings, StorageItem, Volume,
 };
 pub use strata_platform::FileIdentity;
 pub use strata_platform as platform;

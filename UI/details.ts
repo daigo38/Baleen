@@ -2,6 +2,7 @@ import type {
   Advice,
   Contents,
   DataItem,
+  ExternalStorageKind,
   Filter,
   FilterKey,
   Metric,
@@ -544,12 +545,178 @@ export function selectionReview(items: DataItem[], s: Snapshot, checked: Set<str
     title: "整理する項目を選択",
     style: "wide",
     body: `<div class="facts">${stat("選択中", selected.length + " / " + items.length + " 件")}${stat("容量", size(bytes))}</div>
-   <p class="spaced">再生成や再ダウンロードの手間が生じます。使う予定のある項目は選択を外してください。</p>${rows}`,
+   <p class="spaced">${items.every((i) => !!i.cleanup) ? "再生成や再ダウンロードの手間が生じます。使う予定のある項目は選択を外してください。" : "使う予定のある項目は選択を外してください。ゴミ箱に移動した項目は実行履歴から元に戻せます。"}</p>${rows}`,
     foot:
       button("close", "キャンセル") +
       (selected.length
         ? button("review-checked", "変更・使用状況を確認", "ArrowRight", undefined, "primary")
         : ""),
+  };
+}
+
+function storageKindLabel(kind: ExternalStorageKind) {
+  return kind === "cloud" ? "クラウド" : "外付け SSD";
+}
+function storageKindTone(kind: ExternalStorageKind) {
+  return kind === "cloud" ? "violet" : "blue";
+}
+function storageIcon(kind: ExternalStorageKind) {
+  return icon(kind === "cloud" ? "Cloud" : "HardDrive", 18);
+}
+
+export function externalStorageSheet(
+  s: Snapshot,
+  kind: ExternalStorageKind,
+  pendingCount = 0,
+): Sheet {
+  const registered = s.settings.externalStorages ?? [];
+  const registeredPaths = new Set(registered.map((st) => st.path));
+  const candidates = (s.detectedStorages ?? []).filter(
+    (d) => d.kind === kind && !registeredPaths.has(d.path),
+  );
+  const registeredRows = registered
+    .map(
+      (st) => `<div class="storage-row">
+      <span class="storage-icon ${st.kind === "cloud" ? "cloud" : ""}">${storageIcon(st.kind)}</span>
+      <div class="truncate"><b class="truncate">${esc(st.name)}</b><small class="selectable truncate">${esc(shorten(st.path, s.home))}</small></div>
+      ${chip(storageKindLabel(st.kind), storageKindTone(st.kind))}
+      ${glyphButton("remove-external-storage", "登録を解除", "X", st.id)}
+      <label class="storage-symlink"><input type="checkbox" data-action="toggle-external-storage-symlink" data-value="${esc(st.id)}" ${st.symlink ? "checked" : ""}>元の場所にシンボリックリンクを残す</label>
+    </div>`,
+    )
+    .join("");
+  const candidateRows = candidates
+    .map(
+      (d) => `<div class="storage-row">
+      <span class="storage-icon ${d.kind === "cloud" ? "cloud" : ""}">${storageIcon(d.kind)}</span>
+      <div class="truncate"><b class="truncate">${esc(d.name)}</b><small class="selectable truncate">${esc(shorten(d.path, s.home))}</small></div>
+      ${d.kind === "cloud" ? chip(d.supportsEvict ? "オンライン解放対応" : "同期フォルダ", d.supportsEvict ? "green" : "") : ""}
+      ${d.free != null ? `<small class="storage-free">空き ${esc(size(d.free))}</small>` : ""}
+      <button class="button" data-action="register-detected-storage" data-value="${esc(d.path)}" data-kind="${d.kind}" data-name="${esc(d.name)}">登録</button>
+    </div>`,
+    )
+    .join("");
+  const guide =
+    kind === "ssd"
+      ? {
+          title: "外付け SSD のおすすめ構成",
+          points: [
+            "AI モデル・仮想マシン・シミュレータ・動画素材など、大容量で高速アクセスしたいデータに最適",
+            "APFS フォーマット・USB4 / Thunderbolt 接続の SSD を推奨",
+            "接続済みの SSD フォルダを登録すると、ワンクリックで退避できます",
+          ],
+        }
+      : {
+          title: "クラウドストレージのおすすめ構成",
+          points: [
+            "写真・書類・過去アーカイブなど、複数端末から参照したいデータに最適",
+            "iCloud Drive・Google Drive・Dropbox・OneDrive の FileProvider（ストリーミング / オンラインのみ）同期フォルダを推奨",
+            "移動後、アップロード完了とローカル複製の解放（ダウンロードを削除）で内蔵 SSD の空きが増えます",
+          ],
+        };
+  const body = `${
+    pendingCount > 0
+      ? note(
+          `選択した ${pendingCount} 件を退避するには、先に外部ストレージ（SSD またはクラウド）を登録してください。`,
+        )
+      : ""
+  }
+  ${
+    registeredRows
+      ? `<h3 class="detail-title">登録済みの外部ストレージ</h3><div class="storage-list">${registeredRows}</div>`
+      : ""
+  }
+  <div class="segment storage-tabs" role="tablist" aria-label="外部ストレージの種類">
+    <button class="${kind === "ssd" ? "on" : ""}" data-action="external-storage-tab" data-value="ssd" aria-pressed="${kind === "ssd"}">${icon("HardDrive", 15)}外付け SSD</button>
+    <button class="${kind === "cloud" ? "on" : ""}" data-action="external-storage-tab" data-value="cloud" aria-pressed="${kind === "cloud"}">${icon("Cloud", 15)}クラウド</button>
+  </div>
+  <section class="storage-guide">
+    <h3>${icon(kind === "cloud" ? "Cloud" : "HardDrive", 17)}${esc(guide.title)}</h3>
+    <ul>${guide.points.map((point) => `<li>${esc(point)}</li>`).join("")}</ul>
+  </section>
+  ${
+    candidateRows
+      ? `<h3 class="detail-title">検出された${esc(storageKindLabel(kind))}</h3><div class="storage-list">${candidateRows}</div>`
+      : kind === "cloud"
+        ? note(
+            "この Mac でクラウド同期フォルダが未検出です。iCloud Drive を有効にするか、Google Drive / Dropbox / OneDrive の同期フォルダを作成して下から選択してください。",
+          )
+        : ""
+  }`;
+  return {
+    title: "外部ストレージ設定",
+    body,
+    foot:
+      button("close", "閉じる") +
+      button(
+        "pick-external-storage",
+        kind === "ssd" ? "SSD のフォルダを選んで登録" : "クラウドフォルダを選んで登録",
+        "FolderPlus",
+        kind,
+        "primary",
+      ),
+  };
+}
+
+export function offloadSheet(
+  items: DataItem[],
+  s: Snapshot,
+  checked: Set<string>,
+  selectedStorageId: string,
+): Sheet {
+  const storages = s.settings.externalStorages ?? [];
+  const target = storages.find((st) => st.id === selectedStorageId) ?? storages[0];
+  const selected = items.filter((x) => checked.has(x.id));
+  const bytes = total(selected, (i) => i.bytes);
+  const destination = !target
+    ? note("外部ストレージが登録されていません。先に設定から登録してください。")
+    : storages.length === 1
+      ? `<div class="offload-target">
+          <span class="storage-icon ${target.kind === "cloud" ? "cloud" : ""}">${storageIcon(target.kind)}</span>
+          <div class="truncate"><b class="truncate">退避先: ${esc(target.name)}</b><small class="selectable truncate">${esc(shorten(target.path, s.home))}</small></div>
+          ${target.symlink ? chip("リンク維持", "blue") : ""}
+          ${chip(storageKindLabel(target.kind), storageKindTone(target.kind))}
+          ${button("external-storage-sheet", "設定を変更", "Settings2", undefined, "quiet")}
+        </div>`
+      : `<div class="detail-head"><h3>退避先</h3>${button("external-storage-sheet", "管理", "Settings2", undefined, "quiet")}</div>
+        <div class="storage-choices">${storages
+          .map(
+            (st) => `<button class="storage-choice ${st.id === target?.id ? "on" : ""}" data-action="select-offload-storage" data-value="${st.id}" aria-pressed="${st.id === target?.id}">
+              <span class="storage-icon ${st.kind === "cloud" ? "cloud" : ""}">${storageIcon(st.kind)}</span>
+              <span class="truncate"><b class="truncate">${esc(st.name)}</b><small class="selectable truncate">${esc(shorten(st.path, s.home))}</small></span>
+              ${st.symlink ? chip("リンク維持", "blue") : ""}
+              ${chip(storageKindLabel(st.kind), storageKindTone(st.kind))}
+            </button>`,
+          )
+          .join("")}</div>`;
+  const rows = items
+    .map(
+      (i) => `<div class="check-entry"><input type="checkbox" aria-label="${esc(i.name)}を選択" data-check="${i.id}" ${checked.has(i.id) ? "checked" : ""}>
+   <button ${attrs("item", i.id)} class="dir-row">${badge(i.kind)}<span class="truncate"><b class="truncate">${esc(i.owner)}　·　${esc(i.name)}</b>
+   <small class="truncate">${esc(shorten(i.path, s.home))}</small><small>最終参照 ${relative(i.accessed)}　·　最終更新 ${relative(i.modified)}</small></span>
+   <span>${size(i.bytes)}</span>${icon("ChevronRight", 14)}</button></div>`,
+    )
+    .join("");
+  const submit =
+    target && selected.length
+      ? button("run-offload", `${target.name} に退避`, "HardDrive", undefined, "primary")
+      : "";
+  return {
+    title: "外部ストレージに退避",
+    style: "wide",
+    body: `${destination}
+   <div class="facts">${stat("選択中", selected.length + " / " + items.length + " 件")}${stat("容量", size(bytes))}</div>
+   ${note(
+     target?.kind === "cloud"
+       ? target.symlink
+         ? "クラウド同期フォルダの「Strata Offload」へ移動し、元の場所にシンボリックリンクを残します。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。"
+         : "クラウド同期フォルダの「Strata Offload」へ移動し、対応サービスではローカル複製の解放を試みます。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。"
+       : target?.symlink
+         ? "外付け SSD の「Strata Offload」フォルダへ移動し、元の場所にシンボリックリンクを残します（SSD 接続中は元のパスのまま参照できます）。"
+         : "外付け SSD の「Strata Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
+   )}
+   ${rows}`,
+    foot: button("close", "キャンセル") + submit,
   };
 }
 

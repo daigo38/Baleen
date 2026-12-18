@@ -8,10 +8,11 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Instant;
 use strata_core::{
-    compact, epoch, evidence_for, home, Activity, Advice, AppRequest, CapacityHistory,
-    DirectoryContents, Failure, FileIdentity, Limit, LiveSample, LocalStore, PressureEvidence,
-    Review, Rule, RuleEvaluator, RuntimeIndex, SamplePoint, ScanProgress, ScanResult, Settings,
-    SimulatorDevice, StorageItem, SystemProbe, Usage,
+    compact, detect_external_storages, epoch, evidence_for, home, Activity, Advice, AppRequest,
+    CapacityHistory, DetectedStorage, DirectoryContents, ExternalStorageKind, Failure,
+    FileIdentity, Limit, LiveSample, LocalStore, OffloadOutcome, PressureEvidence, Review, Rule,
+    RuleEvaluator, RuntimeIndex, SamplePoint, ScanProgress, ScanResult, Settings, SimulatorDevice,
+    StorageItem, SystemProbe, Usage,
 };
 use strata_platform::CancelToken;
 use tao::event_loop::EventLoopProxy;
@@ -48,6 +49,11 @@ pub enum UserEvent {
         history_available: bool,
     },
     TrashFailed(String),
+    OffloadDone {
+        destination_name: String,
+        destination_kind: ExternalStorageKind,
+        outcome: OffloadOutcome,
+    },
     AutoTrashDone {
         rule_title: String,
         moved_ids: Vec<String>,
@@ -180,6 +186,7 @@ struct StatePayload {
     icons: Option<AHashMap<String, String>>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     simulators: Vec<SimulatorDevice>,
+    detected_storages: Vec<DetectedStorage>,
 }
 
 pub struct App {
@@ -674,6 +681,7 @@ impl App {
                 None
             },
             simulators: self.simulators.clone(),
+            detected_storages: detect_external_storages(),
         };
         if history {
             data.samples = Some(self.points.clone());
@@ -1201,6 +1209,11 @@ impl App {
                 self.reviewed.clear();
                 self.fail(&message);
             }
+            UserEvent::OffloadDone {
+                destination_name,
+                destination_kind,
+                outcome,
+            } => self.handle_offload_done(&destination_name, destination_kind, outcome),
             UserEvent::AutoTrashDone {
                 rule_title,
                 moved_ids,

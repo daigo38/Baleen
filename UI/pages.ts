@@ -225,6 +225,22 @@ function settingsPage(s: Snapshot) {
       ),
     )
     .join("");
+  const storages = a.externalStorages ?? [];
+  const storageRows = storages.length
+    ? storages
+        .map((st) =>
+          settingLine(
+            st.name,
+            (st.kind === "cloud" ? "クラウド" : "外付け SSD") + "　·　" + shorten(st.path, s.home),
+            `<div class="inline-buttons"><label class="storage-symlink"><input type="checkbox" data-action="toggle-external-storage-symlink" data-value="${esc(st.id)}" ${st.symlink ? "checked" : ""}>元の場所にシンボリックリンクを残す</label>${button("remove-external-storage", "解除", "Minus", st.id, "quiet")}</div>`,
+          ),
+        )
+        .join("")
+    : settingLine(
+        "未登録",
+        "外付け SSD やクラウド同期フォルダを登録すると、最適化プランから退避できます。",
+        "",
+      );
   const update = s.update ?? { status: "idle" as const, message: "" };
   const updateBusy = update.status === "checking" || update.status === "downloading";
   const updateButtons =
@@ -241,6 +257,9 @@ function settingsPage(s: Snapshot) {
    ${linked}
    ${settingLine("整理を提案するまでの日数", "参照と更新の両方がない期間で判定します。", ageSelector(a))}
    ${a.ignore.length ? settingLine("提案から除外した項目", a.ignore.length + " 件", button("ignored", "除外を管理", "List")) : ""}
+ </section>
+ <section class="panel"><div class="panel-title"><h2>外部ストレージ</h2>${button("external-storage-sheet", "追加・管理", "FolderPlus")}</div>
+   ${storageRows}
  </section>
  <section class="panel"><div class="panel-title"><h2>計測と通知</h2></div>
    ${settingLine("メニューバーにメモリ使用率を表示", "ウインドウを閉じている間も計測を続けます。", toggle("setting", a.menu, "メニューバーに表示", "menu"))}

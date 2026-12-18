@@ -242,6 +242,34 @@ fieldset {
   box-shadow: none;
   border-color: transparent;
 }
+.button.soft:hover {
+  background: var(--on);
+  color: var(--blue);
+}
+.button.soft.green {
+  color: var(--green);
+}
+.button.soft.violet {
+  color: var(--purple);
+}
+.button.soft.orange {
+  color: var(--orange);
+}
+.button.soft.red {
+  color: var(--red);
+}
+.button.soft.green,
+.button.soft.violet,
+.button.soft.orange,
+.button.soft.red {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.button.soft.green:hover,
+.button.soft.violet:hover,
+.button.soft.orange:hover,
+.button.soft.red:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
 .button.danger {
   background: #db4254;
   color: white;
@@ -3741,4 +3769,185 @@ dialog.group-detail {
   .detail-chart .matrix.compact tfoot > tr > * {
     padding-top: 7px;
   }
+}
+.storage-list {
+  display: flex;
+  flex-direction: column;
+  margin: 12px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.storage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-top: 1px solid var(--rule);
+  min-width: 0;
+}
+.storage-symlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.storage-symlink input {
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+.storage-row .storage-symlink {
+  flex-basis: 100%;
+  padding-left: 42px;
+}
+.storage-row:first-child {
+  border-top: 0;
+}
+.storage-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.storage-row b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.storage-row small {
+  display: block;
+  font-size: 11px;
+}
+.storage-row .glyph {
+  width: 27px;
+  height: 27px;
+}
+.storage-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--highlight);
+  color: var(--blue);
+}
+.storage-icon.cloud {
+  background: color-mix(in srgb, var(--purple) 11%, transparent);
+  color: var(--purple);
+}
+.storage-free {
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+.storage-tabs {
+  margin-top: 16px;
+}
+.storage-guide {
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--pale);
+  border: 1px solid var(--rule);
+}
+.storage-guide h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.storage-guide h3 svg {
+  color: var(--blue);
+}
+.storage-guide ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.75;
+}
+.storage-guide li + li {
+  margin-top: 2px;
+}
+.offload-target {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--pale);
+  border: 1px solid var(--rule);
+  min-width: 0;
+}
+.offload-target > div {
+  flex: 1;
+  min-width: 0;
+}
+.offload-target b {
+  display: block;
+  font-size: 12.5px;
+}
+.offload-target small {
+  display: block;
+  font-size: 11px;
+}
+.offload-target .button.quiet {
+  height: 29px;
+  padding-inline: 9px;
+  font-size: 11.5px;
+}
+.storage-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.storage-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  text-align: left;
+  min-width: 0;
+  transition:
+    border-color 0.14s,
+    background 0.14s,
+    box-shadow 0.14s;
+}
+.storage-choice > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.storage-choice b,
+.storage-choice small {
+  display: block;
+}
+.storage-choice b {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.storage-choice small {
+  font-size: 11px;
+}
+.storage-choice:hover {
+  background: var(--pale);
+  border-color: var(--edge);
+}
+.storage-choice.on,
+.storage-choice[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--edge));
+  background: var(--highlight);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 14%, transparent);
+}
+.storage-choice.on .storage-icon,
+.storage-choice[aria-pressed="true"] .storage-icon {
+  background: var(--on);
 }

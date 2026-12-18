@@ -1,6 +1,4 @@
-use crate::analysis::{
-    Advice, AdviceAction, PlanMetric, RuleAction, RuleTrigger, SuggestedRule,
-};
+use crate::analysis::{Advice, AdviceAction, PlanMetric};
 use crate::live::LiveSample;
 use crate::local::{key, number, GIB};
 use crate::storage::{Cleanup, Kind, StorageItem, Volume};
@@ -54,41 +52,6 @@ fn free_percent(live: &LiveSample) -> f64 {
     }
 }
 
-fn is_portable_kind(kind: &Kind) -> bool {
-    [
-        Kind::MODELS,
-        Kind::SIMULATORS,
-        Kind::VIRTUAL,
-        Kind::PNPM,
-        Kind::NPM,
-        Kind::YARN,
-        Kind::BUN,
-        Kind::PYTHON,
-        Kind::PACKAGES,
-        Kind::TOOLS,
-    ]
-    .iter()
-    .any(|candidate| candidate == kind)
-}
-
-fn portable_label(kind: &Kind) -> &'static str {
-    if *kind == Kind::MODELS {
-        "AIモデル"
-    } else if *kind == Kind::SIMULATORS {
-        "シミュレータ"
-    } else if *kind == Kind::VIRTUAL {
-        "仮想マシン"
-    } else if *kind == Kind::PNPM || *kind == Kind::NPM || *kind == Kind::YARN || *kind == Kind::BUN {
-        "パッケージキャッシュ"
-    } else if *kind == Kind::PYTHON || *kind == Kind::PACKAGES {
-        "パッケージ"
-    } else if *kind == Kind::TOOLS {
-        "開発ツール"
-    } else {
-        "その他"
-    }
-}
-
 fn is_archive_kind(kind: &Kind) -> bool {
     [
         Kind::MEDIA,
@@ -119,7 +82,7 @@ fn breakdown(entries: &[(String, u64)]) -> String {
 }
 
 /// Macro/structural recommendations that are bigger than a single folder cleanup.
-pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, volumes: &[Volume]) -> Vec<Advice> {
+pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, _volumes: &[Volume]) -> Vec<Advice> {
     let Some(live) = live else {
         return Vec::new();
     };
@@ -128,78 +91,6 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, volume
     }
     let mut output: Vec<Advice> = Vec::new();
     let percent = free_percent(live);
-
-    let portable: Vec<&StorageItem> = items.iter().filter(|item| is_portable_kind(&item.kind)).collect();
-    let portable_total: u64 = portable.iter().map(|item| item.bytes).sum();
-    if portable_total >= 15 * GIB {
-        let mut by_kind: Vec<(String, u64)> = Vec::new();
-        for item in &portable {
-            let label = portable_label(&item.kind).to_string();
-            if let Some(entry) = by_kind.iter_mut().find(|entry| entry.0 == label) {
-                entry.1 += item.bytes;
-            } else {
-                by_kind.push((label, item.bytes));
-            }
-        }
-        let detail = breakdown(&by_kind);
-        let external = volumes.iter().find(|volume| volume.root != "/");
-        let (title, reason, next) = match external {
-            Some(volume) => {
-                let name = if volume.name.is_empty() {
-                    volume.root.clone()
-                } else {
-                    volume.name.clone()
-                };
-                (
-                    format!(
-                        "外付け SSD（{}）へ移動しやすいデータ {} を逃がす",
-                        name,
-                        number(portable_total)
-                    ),
-                    format!(
-                        "内蔵ディスクの空きは {}（{:.1}%）。外付けボリューム「{}」が接続されているので、ポータブルなデータ {} を移せます。内訳は {} です。",
-                        number(live.free),
-                        percent,
-                        name,
-                        number(portable_total),
-                        detail
-                    ),
-                    "外付け SSD に保存先を作り、OLLAMA_MODELS や HF_HOME、Docker/Colima のディスク、シミュレータの保存先を順に移します。".to_string(),
-                )
-            }
-            None => (
-                format!(
-                    "外付け SSD やクラウドへ移動できるデータ {} を逃がす",
-                    number(portable_total)
-                ),
-                format!(
-                    "内蔵ディスクの空きは {}（{:.1}%）。外付け SSD やクラウドへ移しやすいデータが {} あります。内訳は {} です。",
-                    number(live.free),
-                    percent,
-                    number(portable_total),
-                    detail
-                ),
-                "外付け SSD を接続して保存先を移すか、クラウドへの退避を検討してください。まずはモデル・シミュレータ・仮想マシンの保存先から移せます。".to_string(),
-            ),
-        };
-        let mut advice = Advice::new("strategy-offload", AdviceAction::Inspect, title, reason, next);
-        advice.item_ids = portable.iter().map(|item| item.id.clone()).collect();
-        advice.bytes = Some(portable_total);
-        advice.signal = Some("offload".to_string());
-        advice.confidence = Some("中".to_string());
-        advice.strategic = true;
-        advice.suggested_rule = Some(SuggestedRule {
-            trigger: RuleTrigger::Free,
-            target: String::new(),
-            owner: None,
-            action: RuleAction::Notify,
-            label: "空き容量の低下を監視".to_string(),
-            threshold: Some(30.0),
-            window_minutes: None,
-            action_min_age_days: None,
-        });
-        output.push(advice);
-    }
 
     let archive: Vec<&StorageItem> = items.iter().filter(|item| is_archive_kind(&item.kind)).collect();
     let archive_total: u64 = archive.iter().map(|item| item.bytes).sum();
@@ -222,13 +113,13 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, volume
                 number(archive_total)
             ),
             format!(
-                "内蔵ディスクの空きは {}（{:.1}%）。消せないデータが {} あり、内訳は {} です。",
+                "内蔵ディスクの空きは {}（{:.1}%）、消せないデータが {} あります（{}）。",
                 number(live.free),
                 percent,
                 number(archive_total),
                 detail
             ),
-            "iCloud の「Mac のストレージを最適化」を有効にするか、クラウドストレージへアーカイブし、ローカルには必要なものだけを残します。",
+            "iCloud の「Mac のストレージを最適化」を有効にするか、クラウドへ退避してください。",
         );
         advice.item_ids = archive.iter().map(|item| item.id.clone()).collect();
         advice.bytes = Some(archive_total);
@@ -260,18 +151,18 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, volume
                 owners.len()
             ),
             format!(
-                "{} プロジェクトの node_modules などが合計 {} を占めています。同じパッケージを何度も保存しているため、pnpm のコンテンツアドレス型共有ストアにまとめると重複を減らせます。",
+                "{} プロジェクトの node_modules などが合計 {} を占め、同じパッケージが重複しています。",
                 owners.len(),
                 number(dependency_total)
             ),
-            "corepack enable のあと pnpm import で既存の lockfile を取り込み、pnpm install に切り替えます。",
+            "既存の lockfile を取り込み、pnpm の共有ストアに切り替えます。",
         );
         advice.item_ids = dependencies.iter().map(|item| item.id.clone()).collect();
         advice.bytes = Some(dependency_total);
         advice.signal = Some("shared-store".to_string());
         advice.confidence = Some("中".to_string());
         advice.command = Some("corepack enable && pnpm import".to_string());
-        advice.tradeoff = Some("pnpm へ移行すると、lockfile やインストール手順の調整が必要です。".to_string());
+        advice.tradeoff = Some("移行には lockfile やインストール手順の調整が必要です。".to_string());
         advice.source_url = Some("https://pnpm.io/motivation".to_string());
         advice.source_label = Some("pnpm".to_string());
         advice.strategic = true;
@@ -361,14 +252,9 @@ fn apply_metadata(advice: &mut Advice, playbook: &Playbook) {
 }
 
 fn apply_playbook(advice: &mut Advice, playbook: &Playbook) {
-    let already_linked =
-        playbook.source_url.is_some() && advice.source_url == playbook.source_url;
     apply_metadata(advice, playbook);
-    if !already_linked && !playbook.next.is_empty() && !advice.next.contains(&playbook.next) {
-        if !advice.next.is_empty() {
-            advice.next.push(' ');
-        }
-        advice.next.push_str(&playbook.next);
+    if advice.next.is_empty() && !playbook.next.is_empty() {
+        advice.next = playbook.next.clone();
     }
 }
 
@@ -456,7 +342,7 @@ pub fn enrich_or_add_playbooks(advice: &mut Vec<Advice>, items: &[StorageItem], 
                         playbook.id.clone(),
                         action_for_metric(&playbook.metric, false),
                         playbook.title.clone(),
-                        format!("対象のデータは合計 {} です。{}", number(matched.total), playbook.reason),
+                        format!("合計 {}。{}", number(matched.total), playbook.reason),
                         playbook.next.clone(),
                     );
                     entry.owner = owner;
@@ -498,7 +384,7 @@ pub fn enrich_or_add_playbooks(advice: &mut Vec<Advice>, items: &[StorageItem], 
                     action_for_metric(&playbook.metric, true),
                     playbook.title.clone(),
                     format!(
-                        "{} が現在 {} を使用しています。{}",
+                        "{} が {} を使用中。{}",
                         owner,
                         number(*memory),
                         playbook.reason

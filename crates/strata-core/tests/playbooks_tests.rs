@@ -130,6 +130,19 @@ fn embedded_playbooks_parse_and_include_expected_entries() {
         }
         assert!(!playbook.owners.is_empty() || !playbook.kinds.is_empty());
     }
+    let simslim = list
+        .iter()
+        .find(|playbook| playbook.id == "playbook-simslim")
+        .expect("simslim playbook");
+    for text in [&simslim.reason, &simslim.next] {
+        assert!(!text.contains("xcrun"));
+        assert!(!text.contains("brew install"));
+        assert!(!text.contains("simslim on"));
+    }
+    assert_eq!(
+        simslim.command.as_deref(),
+        Some("brew install mobai-app/tap/simslim && simslim on <udid>")
+    );
     for expected in [
         "playbook-simslim",
         "playbook-docker-lightweight",
@@ -336,7 +349,7 @@ fn new_community_playbooks_match_their_owners_and_commands() {
 }
 
 #[test]
-fn strategic_offload_names_a_mounted_external_volume_and_attaches_a_free_rule() {
+fn strategic_advice_skips_offload_card_and_keeps_cloud_shared_store_and_comfortable_suppression() {
     let case = TempCase::new();
     let models = item(
         &case,
@@ -354,24 +367,34 @@ fn strategic_offload_names_a_mounted_external_volume_and_attaches_a_free_rule() 
         6 * GIB,
         None,
     );
-    let items = vec![models, vm];
+    let media = item(&case, "media", "Photos", Kind::MEDIA, 10 * GIB, None);
+    let archive = item(&case, "archive", "Backups", Kind::ARCHIVES, 6 * GIB, None);
+    let proj_a = item(
+        &case,
+        "proj-a",
+        "proj-a",
+        Kind::NODE,
+        1536 * MIB,
+        Some(Cleanup::Dependencies),
+    );
+    let proj_b = item(
+        &case,
+        "proj-b",
+        "proj-b",
+        Kind::NODE,
+        1536 * MIB,
+        Some(Cleanup::Dependencies),
+    );
+    let proj_c = item(
+        &case,
+        "proj-c",
+        "proj-c",
+        Kind::NPM,
+        1536 * MIB,
+        Some(Cleanup::Dependencies),
+    );
+    let items = vec![models, vm, media, archive, proj_a, proj_b, proj_c];
     let live = live_sample(500 * GIB, 40 * GIB, vec![], Pressure::Normal);
-
-    let without = strategic_advice(&items, Some(&live), &[]);
-    let offload = without
-        .iter()
-        .find(|advice| advice.signal.as_deref() == Some("offload"))
-        .expect("offload advice");
-    assert!(offload.strategic);
-    assert!(offload.title.contains("外付け SSD やクラウドへ移動できるデータ"));
-    assert_eq!(offload.bytes, Some(16 * GIB));
-    assert_eq!(offload.item_ids.len(), 2);
-    let rule = offload.suggested_rule.as_ref().expect("offload rule");
-    assert_eq!(rule.trigger, RuleTrigger::Free);
-    assert_eq!(rule.action, RuleAction::Notify);
-    assert_eq!(rule.threshold, Some(30.0));
-    assert_eq!(rule.label, "空き容量の低下を監視");
-
     let volumes = vec![Volume {
         name: "SSD".to_string(),
         root: "/Volumes/SSD".to_string(),
@@ -379,28 +402,40 @@ fn strategic_offload_names_a_mounted_external_volume_and_attaches_a_free_rule() 
         free: 500 * GIB,
         device: 2,
     }];
-    let with = strategic_advice(&items, Some(&live), &volumes);
-    let offload = with
-        .iter()
-        .find(|advice| advice.signal.as_deref() == Some("offload"))
-        .expect("offload advice with volume");
+
+    let advice = strategic_advice(&items, Some(&live), &volumes);
     assert!(
-        offload.title.contains("外付け SSD（SSD）へ移動しやすいデータ"),
-        "{}",
-        offload.title
+        advice.iter().all(|entry| entry.id != "strategy-offload"),
+        "strategy-offload should not be emitted: {advice:?}"
     );
-    assert!(offload.reason.contains("SSD"));
+    assert!(advice
+        .iter()
+        .all(|entry| entry.signal.as_deref() != Some("offload")));
+    let cloud = advice
+        .iter()
+        .find(|entry| entry.signal.as_deref() == Some("cloud-offload"))
+        .expect("cloud advice");
+    assert!(cloud.strategic);
+    assert_eq!(
+        cloud.title,
+        format!(
+            "消せないメディア・アーカイブ {} をクラウド退避・最適化する",
+            number(16 * GIB)
+        )
+    );
+    assert_eq!(cloud.bytes, Some(16 * GIB));
+    let store = advice
+        .iter()
+        .find(|entry| entry.signal.as_deref() == Some("shared-store"))
+        .expect("shared store advice");
+    assert!(store.strategic);
+    assert_eq!(store.bytes, Some(4608 * MIB));
 
     let comfortable = live_sample(500 * GIB, 100 * GIB, vec![], Pressure::Normal);
     assert!(strategic_advice(&items, Some(&comfortable), &volumes).is_empty());
 
     let combined = make(&items, Some(&live), &volumes);
-    let strategic = combined
-        .iter()
-        .find(|advice| advice.id == "strategy-offload")
-        .expect("strategic advice in plan");
-    assert!(strategic.command.is_none());
-    assert!(strategic.source_url.is_none());
+    assert!(combined.iter().all(|advice| advice.id != "strategy-offload"));
     assert!(combined
         .iter()
         .any(|advice| advice.signal.as_deref() == Some("playbook")
@@ -515,6 +550,12 @@ fn simslim_playbook_enriches_simulators_and_adds_missing_simulator_memory_advice
         .as_deref()
         .unwrap_or_default()
         .contains("Siri"));
+    for text in [&simulators.reason, &simulators.next] {
+        assert!(!text.contains("xcrun"));
+        assert!(!text.contains("brew install"));
+        assert!(!text.contains("simslim on"));
+    }
+    assert!(simulators.next.contains("simslim での軽量化"));
     assert!(advice
         .iter()
         .filter(|entry| entry.signal.as_deref() == Some("playbook"))
@@ -550,6 +591,50 @@ fn simslim_playbook_enriches_simulators_and_adds_missing_simulator_memory_advice
         .as_deref()
         .unwrap_or_default()
         .contains("Siri"));
+    for text in [&playbook[0].reason, &playbook[0].next] {
+        assert!(!text.contains("xcrun"));
+        assert!(!text.contains("brew install"));
+        assert!(!text.contains("simslim on"));
+    }
+    assert!(playbook[0].next.contains("simslim"));
+}
+
+#[test]
+fn apply_playbook_keeps_existing_advice_next_and_fills_only_empty_next() {
+    let mut existing = vec![Advice::new(
+        "simulators",
+        AdviceAction::Inspect,
+        "シミュレータを整理",
+        "既存の理由",
+        "既存の手順です。",
+    )];
+    existing[0].kind = Some(Kind::SIMULATORS.as_str().to_string());
+    enrich_or_add_playbooks(&mut existing, &[], None);
+    assert_eq!(existing[0].next, "既存の手順です。");
+    assert_eq!(
+        existing[0].command.as_deref(),
+        Some("brew install mobai-app/tap/simslim && simslim on <udid>")
+    );
+    assert!(existing[0].tradeoff.is_some());
+    assert_eq!(
+        existing[0].source_url.as_deref(),
+        Some("https://github.com/MobAI-App/simslim")
+    );
+
+    let mut empty = vec![Advice::new(
+        "simulators",
+        AdviceAction::Inspect,
+        "シミュレータを整理",
+        "既存の理由",
+        "",
+    )];
+    empty[0].kind = Some(Kind::SIMULATORS.as_str().to_string());
+    enrich_or_add_playbooks(&mut empty, &[], None);
+    let simslim = playbooks()
+        .iter()
+        .find(|playbook| playbook.id == "playbook-simslim")
+        .expect("simslim playbook");
+    assert_eq!(empty[0].next, simslim.next);
 }
 
 #[test]
@@ -642,10 +727,28 @@ fn chrome_pressure_advice_is_enriched_with_memory_saver_tips_without_duplicates(
         Some("https://support.google.com/chrome/answer/12929150")
     );
     assert_eq!(pressure.source_label.as_deref(), Some("Google Chrome ヘルプ"));
-    assert!(pressure.next.contains("chrome://settings/performance"));
-    assert!(pressure.next.contains("Shift+Esc"));
+    assert!(pressure.next.contains("タスクマネージャー"));
+    assert!(!pressure.next.contains("chrome://settings/performance"));
+    assert!(!pressure.next.contains("Shift+Esc"));
     assert!(!advice.iter().any(|entry| {
         entry.signal.as_deref() == Some("playbook")
             && entry.owner.as_deref() == Some("Google Chrome")
     }));
+
+    let calm = live_sample(
+        500 * GIB,
+        300 * GIB,
+        vec![row("Google Chrome", 7 * GIB, Some(0.0), true, false)],
+        Pressure::Normal,
+    );
+    let standalone = make(&[], Some(&calm), &[]);
+    let card = standalone
+        .iter()
+        .find(|entry| {
+            entry.signal.as_deref() == Some("playbook")
+                && entry.owner.as_deref() == Some("Google Chrome")
+        })
+        .expect("standalone chrome playbook");
+    assert!(card.next.contains("chrome://settings/performance"));
+    assert!(card.next.contains("Shift+Esc"));
 }

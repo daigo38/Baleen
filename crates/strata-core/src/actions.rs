@@ -1,7 +1,9 @@
 use crate::catalog::Catalog;
 use crate::live::{RuntimeRow, SystemProbe};
 use crate::local::{epoch, home, leaf, parent, safe_path, subpath, LocalStore};
-use crate::storage::{Cleanup, StorageItem};
+use crate::storage::{
+    supports_cloud_evict, Cleanup, ExternalStorage, ExternalStorageKind, StorageItem, Volume,
+};
 use crate::Failure;
 use ahash::AHashSet;
 use serde::{Deserialize, Serialize};
@@ -451,6 +453,38 @@ fn is_derived_name(name: &str) -> bool {
 
 fn ignore_walk(_: &strata_platform::WalkContext, _: &[strata_platform::BulkEntry], _: &mut [strata_platform::Assignment]) {}
 
+const PROTECTED_HOME_DIRS: [&str; 15] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Applications",
+    "Pictures",
+    "Movies",
+    "Music",
+    "Public",
+    "Library/Application Support",
+    "Library/Caches",
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Preferences",
+    "Library/Developer",
+];
+
+fn manual_trash_location(path: &str) -> bool {
+    #[cfg(not(target_os = "windows"))]
+    if parent(path) == "/Applications" && path.ends_with(".app") && leaf(path) != "Strata.app" {
+        return true;
+    }
+    let home = home();
+    if path == home || !subpath(path, &home) {
+        return false;
+    }
+    !PROTECTED_HOME_DIRS
+        .iter()
+        .any(|relative| path == format!("{home}/{relative}"))
+}
+
 impl CleanupService {
     pub fn new() -> Self {
         Self {
@@ -463,7 +497,7 @@ impl CleanupService {
     }
 
     // Never rely on a path or permission sent from the UI or stored in an old scan.
-    fn matches_policy(&self, item: &StorageItem) -> bool {
+    fn matches_cleanup_policy(&self, item: &StorageItem) -> bool {
         let Some(cleanup) = item.cleanup else {
             return false;
         };
@@ -515,6 +549,26 @@ impl CleanupService {
                     && !LocalStore::protects(path)
             }
         }
+    }
+
+    fn matches_manual_trash_policy(&self, item: &StorageItem) -> bool {
+        let Some(identity) = item.identity else {
+            return false;
+        };
+        if identity.is_link
+            || identity.uid != current_uid()
+            || item.partial
+            || item.path.is_empty()
+            || item.errors != 0
+            || item.files == 0
+            || !safe_path(&item.path)
+            || LocalStore::protects(&item.path)
+            || Catalog::is_repository(&item.path)
+            || !manual_trash_location(&item.path)
+        {
+            return false;
+        }
+        true
     }
 
     fn tracked(&self, path: &str) -> bool {
@@ -624,7 +678,7 @@ impl CleanupService {
         if item.identity != FileIdentity::from_path(path) || !safe_path(path) {
             return Some("場所または所有者が変わりました。再スキャンしてください。".to_string());
         }
-        if !self.matches_policy(item) {
+        if !self.matches_cleanup_policy(item) && !self.matches_manual_trash_policy(item) {
             return Some("再生成できることを確認できないため、保護しています。".to_string());
         }
         if self.tracked(path) {
@@ -660,12 +714,17 @@ impl CleanupService {
             } else {
                 self.unchanged(item)
             };
+            let warning = match item.cleanup {
+                Some(cleanup) => cleanup.effect().to_string(),
+                None if reason.is_none() => {
+                    "再生成されないデータです。必要な項目が含まれていないか確認してください。"
+                        .to_string()
+                }
+                None => "保護対象です。".to_string(),
+            };
             lines.push(ReviewLine {
                 item: item.clone(),
-                warning: item
-                    .cleanup
-                    .map(|cleanup| cleanup.effect().to_string())
-                    .unwrap_or_else(|| "保護対象です。".to_string()),
+                warning,
                 block: reason,
             });
         }
@@ -764,7 +823,10 @@ impl CleanupService {
                 .unwrap_or_else(|| "対象を確認できません。".to_string());
             return Err(Failure::new(message));
         }
-        if item.cleanup.is_none() || LocalStore::protects(&item.path) {
+        if item.cleanup.is_none()
+            || LocalStore::protects(&item.path)
+            || !self.matches_cleanup_policy(item)
+        {
             return Err(Failure::new("保護対象のため削除できません。"));
         }
         let Some(before) = item.identity else {
@@ -951,7 +1013,11 @@ impl TrashAction {
         let cleaner = CleanupService::new();
         let mut outcome = TrashOutcome::default();
         for item in items {
-            let result = cleaner.send_with_journal(item, |event| append(event));
+            let result = if item.cleanup.is_none() {
+                Err(Failure::new("保護対象のため移動できません。"))
+            } else {
+                cleaner.send_with_journal(item, |event| append(event))
+            };
             match result {
                 Ok(_) => {
                     outcome.moved_ids.push(item.id.clone());
@@ -1047,6 +1113,366 @@ impl DeleteAction {
 }
 
 impl Default for DeleteAction {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct OffloadOutcome {
+    pub moved_ids: Vec<String>,
+    pub moved_bytes: u64,
+    pub failed: usize,
+    pub failures: Vec<String>,
+    pub history_error: bool,
+    pub evicted: usize,
+    pub pending_sync: usize,
+}
+
+pub fn evict_cloud_path(path: &str) -> Result<(), Failure> {
+    #[cfg(target_os = "macos")]
+    {
+        if !safe_path(path) || !supports_cloud_evict(path) {
+            return Err(Failure::new("この場所ではローカル複製を自動解放できません。"));
+        }
+        let output = Command::new("/usr/bin/brctl")
+            .arg("evict")
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| Failure::new(format!("brctl を実行できませんでした: {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        if detail.is_empty() {
+            Err(Failure::new("ローカル複製を解放できませんでした。"))
+        } else {
+            Err(Failure::new(format!(
+                "ローカル複製を解放できませんでした: {}",
+                truncate_command_summary(&detail, 300)
+            )))
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err(Failure::new(
+            "この環境ではローカル複製の自動解放に対応していません。",
+        ))
+    }
+}
+
+fn offload_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | '\0' => '_',
+            _ => character,
+        })
+        .collect();
+    let cleaned = cleaned.replace("..", "_");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "item".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn copy_offload_tree(source: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            let link = std::fs::read_link(source)?;
+            std::os::unix::fs::symlink(&link, target)?;
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "symlinks are not supported",
+            ));
+        }
+    }
+    if metadata.is_dir() {
+        std::fs::create_dir_all(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_offload_tree(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(source, target)?;
+    }
+    Ok(())
+}
+
+fn remove_offload_target(target: &str) {
+    let path = std::path::Path::new(target);
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        let _ = std::fs::remove_dir_all(path);
+    } else {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn move_to_external_storage(
+    cleaner: &CleanupService,
+    item: &StorageItem,
+    destination: &ExternalStorage,
+) -> Result<(String, Option<bool>), Failure> {
+    if !cleaner.matches_cleanup_policy(item) && !cleaner.matches_manual_trash_policy(item) {
+        return Err(Failure::new("保護対象のため退避できません。"));
+    }
+    if subpath(&destination.path, &item.path) {
+        return Err(Failure::new(
+            "退避先の中に移動元があります。別の場所を選んでください。",
+        ));
+    }
+    let Some(before) = item.identity else {
+        return Err(Failure::new(
+            "移動前に項目が変わりました。再スキャンしてください。",
+        ));
+    };
+    if item.path.is_empty()
+        || !safe_path(&item.path)
+        || FileIdentity::from_path(&item.path) != Some(before)
+    {
+        return Err(Failure::new(
+            "移動前に項目が変わりました。再スキャンしてください。",
+        ));
+    }
+    let root = if destination.path == "/" {
+        String::new()
+    } else {
+        destination.path.trim_end_matches('/').to_string()
+    };
+    let owner = offload_component(&item.owner);
+    let name = offload_component(&item.name);
+    let folder = format!("{root}/Strata Offload/{owner}");
+    let mut target = format!("{folder}/{name}");
+    let mut suffix = 2u32;
+    while std::fs::symlink_metadata(&target).is_ok() {
+        target = format!("{folder}/{name}-{suffix}");
+        suffix += 1;
+    }
+    if subpath(&target, &item.path) {
+        return Err(Failure::new(
+            "退避先の中に移動元があります。別の場所を選んでください。",
+        ));
+    }
+    std::fs::create_dir_all(&folder).map_err(|error| {
+        Failure::new(format!("退避先のフォルダを作成できませんでした: {error}"))
+    })?;
+    match std::fs::rename(&item.path, &target) {
+        Ok(()) => {}
+        Err(_) => {
+            if let Err(error) = copy_offload_tree(
+                std::path::Path::new(&item.path),
+                std::path::Path::new(&target),
+            ) {
+                remove_offload_target(&target);
+                return Err(Failure::new(format!(
+                    "ファイルをコピーできませんでした: {error}"
+                )));
+            }
+            if std::fs::symlink_metadata(&target).is_err() {
+                remove_offload_target(&target);
+                return Err(Failure::new("退避後のファイルを確認できませんでした。"));
+            }
+            let removed = if before.is_dir {
+                std::fs::remove_dir_all(&item.path)
+            } else {
+                std::fs::remove_file(&item.path)
+            };
+            if let Err(error) = removed {
+                return Err(Failure::new(format!(
+                    "移動元を削除できませんでした: {error}"
+                )));
+            }
+        }
+    }
+    if FileIdentity::from_path(&item.path).is_some() {
+        return Err(Failure::new("移動元を削除できませんでした。"));
+    }
+    let symlink = if destination.symlink {
+        #[cfg(unix)]
+        let created = std::os::unix::fs::symlink(&target, &item.path);
+        #[cfg(windows)]
+        let created = if before.is_dir {
+            std::os::windows::fs::symlink_dir(&target, &item.path)
+        } else {
+            std::os::windows::fs::symlink_file(&target, &item.path)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let created: std::io::Result<()> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symlinks are not supported",
+        ));
+        Some(created.is_ok())
+    } else {
+        None
+    };
+    Ok((target, symlink))
+}
+
+/// Moves user-selected items to an external SSD or cloud sync folder while journaling every result.
+pub struct OffloadService;
+
+impl OffloadService {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn fail_all<F>(
+        &self,
+        items: &[StorageItem],
+        destination: &ExternalStorage,
+        message: String,
+        append: &mut F,
+    ) -> OffloadOutcome
+    where
+        F: FnMut(&Activity) -> Result<(), Failure>,
+    {
+        let mut outcome = OffloadOutcome::default();
+        outcome.failed = items.len().max(1);
+        outcome.failures.push(message.clone());
+        let event = Activity::new(
+            "offload",
+            &destination.name,
+            &message,
+            None,
+            None,
+            true,
+            epoch(),
+        );
+        if append(&event).is_err() {
+            outcome.history_error = true;
+        }
+        outcome
+    }
+
+    pub fn offload_items<F>(
+        &self,
+        items: &[StorageItem],
+        destination: &ExternalStorage,
+        mut append: F,
+    ) -> OffloadOutcome
+    where
+        F: FnMut(&Activity) -> Result<(), Failure>,
+    {
+        let destination_identity = FileIdentity::from_path(&destination.path);
+        if destination.path.is_empty()
+            || !safe_path(&destination.path)
+            || !destination_identity
+                .map(|identity| identity.is_dir && !identity.is_link)
+                .unwrap_or(false)
+        {
+            return self.fail_all(
+                items,
+                destination,
+                "退避先のフォルダを確認できません。場所とアクセス権を確認してください。"
+                    .to_string(),
+                &mut append,
+            );
+        }
+        let requested: u64 = items.iter().map(|item| item.bytes).sum();
+        if requested > 0 {
+            if let Some(volume) = Volume::new(&destination.path) {
+                if volume.free < requested {
+                    return self.fail_all(
+                        items,
+                        destination,
+                        "退避先の空き容量が不足しています。".to_string(),
+                        &mut append,
+                    );
+                }
+            }
+        }
+        let cleaner = CleanupService::new();
+        let mut outcome = OffloadOutcome::default();
+        for item in items {
+            match move_to_external_storage(&cleaner, item, destination) {
+                Ok((target, symlink)) => {
+                    outcome.moved_ids.push(item.id.clone());
+                    outcome.moved_bytes += item.bytes;
+                    let mut detail = if destination.kind == ExternalStorageKind::Cloud {
+                        if supports_cloud_evict(&target) {
+                            if evict_cloud_path(&target).is_ok() {
+                                outcome.evicted += 1;
+                                format!(
+                                    "{} に退避し、ローカル複製を解放しました（{}）",
+                                    destination.name, target
+                                )
+                            } else {
+                                outcome.pending_sync += 1;
+                                format!(
+                                    "{} に移動しました。アップロード完了後に Finder で「ダウンロードを削除」すると内蔵 SSD の空きが増えます（{}）",
+                                    destination.name, target
+                                )
+                            }
+                        } else {
+                            outcome.pending_sync += 1;
+                            format!(
+                                "{} に移動しました。同期アプリ側で「オンラインのみ」に設定すると内蔵 SSD の空きが増えます（{}）",
+                                destination.name, target
+                            )
+                        }
+                    } else {
+                        format!("{} に退避しました（{}）", destination.name, target)
+                    };
+                    match symlink {
+                        Some(true) => detail.push_str("（元の場所にシンボリックリンクを作成）"),
+                        Some(false) => detail.push_str(
+                            "（退避は完了しましたが、シンボリックリンクの作成に失敗しました）",
+                        ),
+                        None => {}
+                    }
+                    let event = Activity::new(
+                        "offload",
+                        &format!("{} · {}", item.owner, item.name),
+                        &detail,
+                        Some(item.bytes),
+                        None,
+                        false,
+                        epoch(),
+                    );
+                    if append(&event).is_err() {
+                        outcome.history_error = true;
+                        break;
+                    }
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    outcome.failures.push(error.message.clone());
+                    let event = Activity::new(
+                        "offload",
+                        &format!("{} · {}", item.owner, item.name),
+                        &error.message,
+                        None,
+                        None,
+                        true,
+                        epoch(),
+                    );
+                    if append(&event).is_err() {
+                        outcome.history_error = true;
+                        break;
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
+
+impl Default for OffloadService {
     fn default() -> Self {
         Self::new()
     }
@@ -1340,5 +1766,32 @@ impl ProcessPolicy {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_trash_location_blocks_root_containers_and_allows_children() {
+        let home = home();
+        assert!(!manual_trash_location(&home));
+        for relative in PROTECTED_HOME_DIRS {
+            assert!(
+                !manual_trash_location(&format!("{home}/{relative}")),
+                "{relative} should be protected"
+            );
+            assert!(manual_trash_location(&format!("{home}/{relative}/Example")));
+        }
+        assert!(manual_trash_location(&format!("{home}/OldProject")));
+        assert!(!manual_trash_location("/"));
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(manual_trash_location("/Applications/Example.app"));
+            assert!(!manual_trash_location("/Applications/Strata.app"));
+            assert!(!manual_trash_location("/Applications/Example.app/Contents"));
+            assert!(!manual_trash_location("/Applications/Nested/Example.app"));
+        }
     }
 }

@@ -459,21 +459,13 @@ fn package_store_commands(items: &[&StorageItem]) -> Vec<&'static str> {
 
 fn growth_guidance(kind: &Kind) -> &'static str {
     match kind {
-        k if k == &Kind::LOGS => {
-            "ログの保存期間やローテーションを設定し、古いログを整理してください。"
-        }
-        k if k == &Kind::CACHES => {
-            "キャッシュを生成しているアプリやツールの整理コマンドで、使っていない古いキャッシュを削除してください。"
-        }
-        k if k == &Kind::BUILDS => {
-            "使っていない成果物は整理し、ビルド出力の保存期間を見直してください。"
-        }
+        k if k == &Kind::LOGS => "ログの保存期間やローテーションを見直してください。",
+        k if k == &Kind::CACHES => "古いキャッシュを整理してください。",
+        k if k == &Kind::BUILDS => "使っていないビルド成果物を整理してください。",
         k if k == &Kind::VIRTUAL => {
-            "仮想マシンのディスク割り当てやスナップショットを確認してください。"
+            "仮想マシンの割り当てやスナップショットを確認してください。"
         }
-        k if k == &Kind::SIMULATORS => {
-            "起動できなくなった古い端末や7日以上未使用のランタイムを xcrun simctl で整理できます。"
-        }
+        k if k == &Kind::SIMULATORS => "不要な端末や古いランタイムを整理できます。",
         k if k == &Kind::PNPM
             || k == &Kind::NPM
             || k == &Kind::YARN
@@ -482,61 +474,41 @@ fn growth_guidance(kind: &Kind) -> &'static str {
             || k == &Kind::PYTHON
             || k == &Kind::PACKAGES =>
         {
-            "使っていないプロジェクトの依存パッケージやキャッシュが残っていないか確認してください。"
+            "使っていない依存パッケージやキャッシュを整理してください。"
         }
-        k if k == &Kind::TOOLS => {
-            "使っていない古いバージョンの開発ツールを整理してください。"
-        }
+        k if k == &Kind::TOOLS => "使っていない古いバージョンを整理してください。",
         k if k == &Kind::MODELS => "使っていないローカルモデルを削除してください。",
-        k if k == &Kind::SUPPORT => {
-            "使っていないアプリデータの内容を確認し、不要なら整理してください。"
-        }
-        _ => "増加の内訳を確認し、不要なら整理するか、増加を監視するルールを作ってください。",
+        k if k == &Kind::SUPPORT => "不要なアプリデータを整理してください。",
+        _ => "増加の内訳を確認し、不要なら整理してください。",
     }
 }
 
 fn stale_hoard_guidance(item: &StorageItem) -> &'static str {
     let owner = item.owner.to_lowercase();
     if owner.contains("mise") {
-        return "mise prune で古いランタイムを削除できます。";
+        return "使っていない古いランタイムを削除できます。";
     }
     if owner.contains("docker") {
-        return "docker system prune で使っていないイメージやコンテナを整理できます。";
+        return "使っていないイメージやコンテナを整理できます。";
     }
     if owner.contains("homebrew") {
-        return "brew cleanup で古いダウンロードやキャッシュを整理できます。";
+        return "古いダウンロードやキャッシュを整理できます。";
     }
     match &item.kind {
-        k if k == &Kind::LOGS => {
-            "ログの保存期間やローテーションを設定し、古いログを整理してください。"
-        }
-        k if k == &Kind::CACHES => {
-            "使っていない古いキャッシュを、生成元のツールやアプリから整理してください。"
-        }
-        k if k == &Kind::BUILDS => {
-            "使っていない古いビルド成果物を整理し、生成元の保存設定を確認してください。"
-        }
-        k if k == &Kind::SIMULATORS => {
-            "使っていないシミュレータ端末や古いデータを整理してください。"
-        }
-        k if k == &Kind::PACKAGES => {
-            "使っていないプロジェクトのパッケージが残っていないか確認してください。"
-        }
-        k if k == &Kind::ARCHIVES => {
-            "不要な古いアーカイブやバックアップを確認し、保存先を見直してください。"
-        }
-        k if k == &Kind::BACKUPS => {
-            "古いバックアップの保持期間を確認し、不要なものを整理してください。"
-        }
+        k if k == &Kind::LOGS => "ログの保存期間やローテーションを見直してください。",
+        k if k == &Kind::CACHES => "古いキャッシュを整理してください。",
+        k if k == &Kind::BUILDS => "古いビルド成果物を整理してください。",
+        k if k == &Kind::SIMULATORS => "不要な端末や古いデータを整理できます。",
+        k if k == &Kind::PACKAGES => "使っていないパッケージを整理してください。",
+        k if k == &Kind::ARCHIVES => "不要なアーカイブやバックアップを整理してください。",
+        k if k == &Kind::BACKUPS => "古いバックアップの保持期間を見直してください。",
         k if k == &Kind::TOOLS => "使っていない古いバージョンを整理してください。",
         k if k == &Kind::MODELS => "使っていないローカルモデルを整理してください。",
         k if k == &Kind::VIRTUAL => {
             "使っていない仮想マシンや古いスナップショットを整理してください。"
         }
-        k if k == &Kind::SUPPORT => {
-            "使っていないアプリデータの内容を確認し、不要なら整理してください。"
-        }
-        _ => "古いデータの内訳を確認し、保存期間や容量の上限を見直してください。",
+        k if k == &Kind::SUPPORT => "不要なアプリデータを整理してください。",
+        _ => "古いデータの保存期間や容量の上限を見直してください。",
     }
 }
 
@@ -652,23 +624,12 @@ pub fn package_store_advice(
     } else {
         Some(commands.join(" && "))
     };
-    let display_commands = if commands.is_empty() {
-        "各ツールのキャッシュ整理コマンド".to_string()
-    } else {
-        commands.join("、")
-    };
     vec![Advice {
         id: "package-store".to_string(),
         action: AdviceAction::Inspect,
         title,
-        reason: format!(
-            "内訳は {} です。頻繁に使われていても、再ダウンロードできるキャッシュは整理できます。",
-            breakdown
-        ),
-        next: format!(
-            "次回の利用時に再ダウンロードされます。{} で整理できます。",
-            display_commands
-        ),
+        reason: format!("内訳は {} です。", breakdown),
+        next: "次回の利用時に再ダウンロードされます。".to_string(),
         owner: None,
         kind: Some(primary.kind.as_str().to_string()),
         item_ids: candidates.iter().map(|item| item.id.clone()).collect(),
@@ -687,10 +648,7 @@ pub fn package_store_advice(
             action_min_age_days: None,
         }),
         command: command_line,
-        tradeoff: Some(
-            "次回の利用時に再ダウンロードが発生し、通信量と時間が増える場合があります。"
-                .to_string(),
-        ),
+        tradeoff: None,
         source_url: None,
         source_label: None,
         strategic: false,
@@ -743,19 +701,19 @@ pub fn simulator_advice(
     };
     let reason = if inactive30 > 0 {
         format!(
-            "シミュレータのデータが合計 {} あり、うち {} は30日以上参照も更新もされていません。",
+            "合計 {} のうち {} が30日以上未使用です。",
             number(total),
             number(inactive30)
         )
     } else {
-        format!("シミュレータのデータが合計 {} あります。", number(total))
+        format!("合計 {} を使用しています。", number(total))
     };
     let threshold = (((total as f64 / GIB as f64) * 12.0).ceil() / 10.0).max(0.1);
     let simslim = total >= 8 * GIB;
     let next = if simslim {
-        "xcrun simctl delete unavailable で起動できなくなった古い端末を削除し、xcrun simctl runtime delete --notUsedSinceDays 7 で7日以上使われていないランタイム本体を削除できます。端末を残したまま軽量化するなら simslim で背景サービスを抑えられます。"
+        "不要な端末の削除や、simslim での軽量化ができます。"
     } else {
-        "xcrun simctl delete unavailable で起動できなくなった古い端末を削除し、xcrun simctl runtime delete --notUsedSinceDays 7 で7日以上使われていないランタイム本体を削除できます。"
+        "不要な端末の削除やデータ消去ができます。"
     };
     vec![Advice {
         id: "simulators".to_string(),
@@ -785,7 +743,7 @@ pub fn simulator_advice(
                 .to_string(),
         ),
         tradeoff: if simslim {
-            Some("simslim は Siri・Spotlight・写真解析などの背景サービスを止めるため、それらを使う検証時は解除してください。".to_string())
+            Some("Siri など一部の背景サービスを止めるため、使う検証時は解除してください。".to_string())
         } else {
             None
         },
@@ -970,7 +928,7 @@ pub fn growth_advice(
                 number(delta)
             ),
             reason: format!(
-                "直近{}日間で {} から {} に増えました（1日平均 +{}）。最終利用は{}日前です。",
+                "直近{}日で {} から {}（1日平均 +{}）、最終利用は{}日前です。",
                 span_days,
                 number(growth.from_bytes),
                 number(growth.to_bytes),
@@ -1048,14 +1006,14 @@ pub fn surge_advice(
         }
         let reason = match previous_scan_at {
             Some(previous) if previous > 0 && previous < at => format!(
-                "前回スキャンから約{}で {} から {} に増加しました（+{}）。",
+                "前回スキャンから約{}で {} から {} に増えました（+{}）。",
                 span_label(at - previous),
                 number(before),
                 number(item.bytes),
                 number(added)
             ),
             _ => format!(
-                "前回スキャン時点の {} から {} に増加しました（+{}）。",
+                "前回スキャンから {} から {} に増えました（+{}）。",
                 number(before),
                 number(item.bytes),
                 number(added)
@@ -1138,7 +1096,7 @@ pub fn stale_hoard_advice(
             format!("{} の古いデータ {} を整理する", item.owner, number(stale))
         };
         let next = if is_mise {
-            "mise prune で古いランタイムを削除できます。".to_string()
+            "不要な古いランタイムを削除できます。".to_string()
         } else {
             stale_hoard_guidance(item).to_string()
         };
@@ -1147,7 +1105,7 @@ pub fn stale_hoard_advice(
             action: AdviceAction::Inspect,
             title,
             reason: format!(
-                "全 {} のうち {}%（{}）が30日以上参照も更新もされていません。",
+                "全 {} のうち {}%（{}）が30日以上未使用です。",
                 number(item.bytes),
                 percent,
                 number(stale)
@@ -1176,7 +1134,7 @@ pub fn stale_hoard_advice(
                 None
             },
             tradeoff: if is_mise {
-                Some("不要なランタイムは再インストールが必要です。プロジェクトごとの .tool-versions を確認してから実行してください。".to_string())
+                Some("不要なランタイムは再インストールが必要です。".to_string())
             } else {
                 None
             },
@@ -1238,19 +1196,19 @@ pub fn churn_advice(
         let days = ((at - earliest) / 86400).max(1);
         let guidance = match item.cleanup {
             Some(crate::storage::Cleanup::Build) | Some(crate::storage::Cleanup::Derived) => {
-                "都度消すのではなく、成果物の保存期間や生成元の設定を見直してください。"
+                "成果物の保存期間や生成元の設定を見直してください。"
             }
             Some(crate::storage::Cleanup::Dependencies) => {
-                "使うプロジェクトか確認し、容量の上限を設定するか監視ルールを作成してください。"
+                "使うプロジェクトか確認し、容量の上限を設定してください。"
             }
-            _ => "同じ場所が繰り返し作られるため、保存期間や容量の上限を設定するか、生成元の設定を見直してください。",
+            _ => "保存期間や容量の上限を設定してください。",
         };
         output.push(Advice {
             id: format!("churn-{}", item.id),
             action: AdviceAction::Inspect,
             title: format!("{} の {} が繰り返し再生成", item.owner, item.name),
             reason: format!(
-                "過去{}日間に同じ場所を{}回整理しましたが、現在 {} が再び生成されています。",
+                "過去{}日間に{}回整理しても、同じ場所に {} が再生成されています。",
                 days,
                 list.len(),
                 number(item.bytes)
@@ -1410,12 +1368,10 @@ pub fn orphan_advice(
                 number(group.bytes)
             ),
             reason: format!(
-                "対応するアプリ本体が見つからず、最後の利用から{}日以上経過しています。{} を占めています。",
-                days,
-                number(group.bytes)
+                "対応するアプリがなく、最後の利用から{}日以上経過しています。",
+                days
             ),
-            next: "使う予定がなければ、内容を確認して削除を検討してください。アプリを入れ直すと再利用できます。"
-                .to_string(),
+            next: "使う予定がなければ削除を検討してください。".to_string(),
             owner: Some(group.owner),
             kind: primary.map(|item| item.kind.as_str().to_string()),
             item_ids: sorted_items.iter().map(|item| item.id.clone()).collect(),
@@ -1510,11 +1466,10 @@ pub fn unused_app_advice(
                 action: AdviceAction::Inspect,
                 title: format!("90日未使用の {}（{}）を整理する", owner, number(bytes)),
                 reason: format!(
-                    "最終利用の記録はありませんが、アプリと関連データ {} のうち {}% が90日以上参照・更新なしです。",
-                    number(bytes),
+                    "最終利用の記録がなく、{}% が90日以上参照・更新なしです。",
                     percent
                 ),
-                next: "使う予定がなければ、アンインストールやデータの削除を検討してください。キャッシュだけを整理できる場合もあります。"
+                next: "使う予定がなければ、アンインストールやデータの削除を検討してください。"
                     .to_string(),
                 owner: Some(owner.to_string()),
                 kind: None,
@@ -1551,13 +1506,8 @@ pub fn unused_app_advice(
             id: format!("unused-{}", key(owner)),
             action: AdviceAction::Inspect,
             title: format!("{}日未使用の {}（{}）を整理する", days, owner, number(bytes)),
-            reason: format!(
-                "最終利用は{}日前で、アプリと関連データが {} あります。{}",
-                days,
-                number(bytes),
-                activity
-            ),
-            next: "使う予定がなければ、アンインストールやデータの削除を検討してください。キャッシュだけを整理できる場合もあります。"
+            reason: format!("最終利用は{}日前です。{}", days, activity),
+            next: "使う予定がなければ、アンインストールやデータの削除を検討してください。"
                 .to_string(),
             owner: Some(owner.to_string()),
             kind: None,
@@ -1711,12 +1661,12 @@ pub fn runtime_advice(
             action: AdviceAction::Memory,
             title: format!("{} が使われないままメモリを保持", idle.owner),
             reason: format!(
-                "過去24時間の計測で、CPU がほぼ0のまま {} を約{}保持しています。{}",
+                "24時間で CPU がほぼ0のまま {} を約{}保持しています。{}",
                 number(idle.memory),
                 span_label(idle.duration),
                 gap
             ),
-            next: "使う予定がなければ、通常終了してメモリを空けてください。".to_string(),
+            next: "使う予定がなければ通常終了してください。".to_string(),
             owner: Some(idle.owner.clone()),
             kind: None,
             item_ids: Vec::new(),
@@ -1818,14 +1768,13 @@ pub fn runtime_advice(
             action: AdviceAction::Memory,
             title: format!("{} のメモリ使用量が増え続けています", leak.owner),
             reason: format!(
-                "約{}で {} から {} へ増加（1時間あたり約 +{}）し、解放されていません。",
+                "約{}で {} から {} に増え（1時間あたり約 +{}）、解放されていません。",
                 span_label(leak.span),
                 number(leak.m1),
                 number(leak.m3),
                 number(leak.per_hour)
             ),
-            next: "作業を保存したうえでアプリの再起動や不要なタブ・処理の整理を検討してください。"
-                .to_string(),
+            next: "作業を保存してアプリを再起動してください。".to_string(),
             owner: Some(leak.owner.clone()),
             kind: None,
             item_ids: Vec::new(),
@@ -1955,13 +1904,12 @@ pub fn runtime_advice(
             action: AdviceAction::Memory,
             title: format!("{} がメモリ圧迫の直前に急増", best.owner),
             reason: format!(
-                "過去24時間のメモリ警告・危険への移行直前に {} 増加しました（検知 {} 回、ピーク {}）。",
+                "警告・危険への移行直前に {} 増加しました（検知 {} 回、ピーク {}）。",
                 number(best.max_gain),
                 best.hits,
                 number(best.peak)
             ),
-            next: "圧迫の引き金になっている可能性があります。重い処理やタブ・端末の同時起動を見直してください。"
-                .to_string(),
+            next: "重い処理やタブ・端末の同時起動を見直してください。".to_string(),
             owner: Some(best.owner.clone()),
             kind: None,
             item_ids: Vec::new(),
@@ -2085,13 +2033,12 @@ pub fn runtime_advice(
             action: AdviceAction::Cpu,
             title: format!("{} が背景で CPU を使い続けています", run.owner),
             reason: format!(
-                "過去24時間で、前面での利用がないまま CPU 全体の平均 {:.1}% を約{}使用しました（最大 {:.1}%）。",
+                "前面での利用がないまま、CPU 全体の平均 {:.1}% を約{}使用しました（最大 {:.1}%）。",
                 run.mean,
                 span_label(duration),
                 run.peak
             ),
-            next: "処理の内容を確認し、不要ならプロセスの終了や優先度の低下を検討してください。"
-                .to_string(),
+            next: "不要ならプロセスを終了するか優先度を下げてください。".to_string(),
             owner: Some(run.owner.clone()),
             kind: None,
             item_ids: Vec::new(),

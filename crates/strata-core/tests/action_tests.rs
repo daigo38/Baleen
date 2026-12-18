@@ -226,6 +226,420 @@ fn delete_action_permanently_removes_eligible_item_and_refuses_unsafe_paths() {
     assert!(path_exists(&keep.path));
 }
 
+fn support_item(case: &TempCase, owner: &str) -> StorageItem {
+    case.file(&format!("Library/Application Support/{owner}/data.bin"), 4096);
+    case.default_profile()
+        .items
+        .into_iter()
+        .find(|item| item.path.ends_with(&format!("/Library/Application Support/{owner}")))
+        .expect("scanned non-cleanup directory")
+}
+
+#[test]
+fn manual_trash_allows_non_cleanup_directory_under_home_and_restores() {
+    let case = TempCase::new_in_home();
+    let item = support_item(&case, "Slack");
+    assert!(item.cleanup.is_none());
+    assert!(!item.partial);
+    let service = case.service();
+    let review = service.review(std::slice::from_ref(&item));
+    assert!(review.can_proceed, "blocked: {:?}", review.lines[0].block);
+    assert_eq!(
+        review.lines[0].warning,
+        "再生成されないデータです。必要な項目が含まれていないか確認してください。"
+    );
+    let moved = service.send(&item).unwrap();
+    let record = moved.record.clone().expect("trash record");
+    assert!(!path_exists(&item.path));
+    assert_eq!(FileIdentity::from_path(&record.destination), item.identity);
+    service.restore(&moved).unwrap();
+    assert!(path_exists(&format!("{}/data.bin", item.path)));
+}
+
+#[test]
+fn manual_trash_allows_non_cleanup_single_file_under_home_and_restores() {
+    let case = TempCase::new_in_home();
+    case.file("old-export.bin", 4096);
+    let item = case
+        .scan()
+        .items
+        .into_iter()
+        .find(|item| item.path == case.path_string("old-export.bin"))
+        .expect("scanned non-cleanup file");
+    assert!(item.cleanup.is_none());
+    assert_eq!(
+        FileIdentity::from_path(&item.path).map(|identity| identity.is_dir),
+        Some(false)
+    );
+    let service = case.service();
+    let review = service.review(std::slice::from_ref(&item));
+    assert!(review.can_proceed, "blocked: {:?}", review.lines[0].block);
+    let moved = service.send(&item).unwrap();
+    assert!(!path_exists(&item.path));
+    service.restore(&moved).unwrap();
+    assert!(path_exists(&item.path));
+}
+
+#[test]
+fn review_blocks_protected_home_directories() {
+    let case = TempCase::new_in_home();
+    let base = support_item(&case, "Slack");
+    assert!(base.cleanup.is_none());
+    assert!(!base.partial);
+    let service = case.service();
+    let home = home();
+    let protected = [
+        format!("{home}/Desktop"),
+        format!("{home}/Documents"),
+        format!("{home}/Downloads"),
+        format!("{home}/Library"),
+        format!("{home}/Library/Application Support"),
+        format!("{home}/Library/Application Support/Strata"),
+        LocalStore::user_root(),
+    ];
+    for path in protected {
+        let mut item = base.clone();
+        item.path = path.clone();
+        item.identity = FileIdentity::from_path(&path);
+        let review = service.review(std::slice::from_ref(&item));
+        assert!(!review.can_proceed, "protected path allowed: {path}");
+        assert!(
+            review.lines[0].block.is_some(),
+            "missing block reason for {path}"
+        );
+    }
+}
+
+#[test]
+fn delete_refuses_non_cleanup_item_allowed_by_manual_trash() {
+    let case = TempCase::new_in_home();
+    let item = support_item(&case, "Slack");
+    assert!(item.cleanup.is_none());
+    let service = case.service();
+    assert!(service.review(std::slice::from_ref(&item)).can_proceed);
+    assert!(service.delete(&item).is_err());
+    assert!(path_exists(&item.path));
+    let outcome = DeleteAction::new().delete_items(std::slice::from_ref(&item), |_| Ok(()));
+    assert!(outcome.deleted_ids.is_empty());
+    assert_eq!(outcome.failed, 1);
+    assert!(path_exists(&item.path));
+}
+
+fn offload_destination(case: &TempCase) -> ExternalStorage {
+    let path = case.root_path("external");
+    std::fs::create_dir_all(&path).unwrap();
+    ExternalStorage {
+        id: "external-test".to_string(),
+        name: "Test SSD".to_string(),
+        kind: ExternalStorageKind::Ssd,
+        path: path.to_string_lossy().into_owned(),
+        provider: Some("ssd".to_string()),
+        symlink: false,
+    }
+}
+
+#[test]
+fn offload_service_moves_directory_and_file_and_journals_activity() {
+    let case = TempCase::new_in_home();
+    let destination = offload_destination(&case);
+    let directory = support_item(&case, "Slack");
+    assert!(directory.cleanup.is_none());
+
+    let colliding = format!(
+        "{}/Strata Offload/{}/{}",
+        destination.path, directory.owner, directory.name
+    );
+    std::fs::create_dir_all(std::path::Path::new(&colliding).parent().unwrap()).unwrap();
+    std::fs::write(&colliding, b"keep").unwrap();
+
+    case.file("old-export.bin", 4096);
+    let file = case
+        .scan()
+        .items
+        .into_iter()
+        .find(|item| item.path == case.path_string("old-export.bin"))
+        .expect("scanned non-cleanup file");
+    assert!(file.cleanup.is_none());
+
+    let mut events: Vec<Activity> = Vec::new();
+    let outcome = OffloadService::new().offload_items(
+        &[directory.clone(), file.clone()],
+        &destination,
+        |event| {
+            events.push(event.clone());
+            Ok(())
+        },
+    );
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.failed, 0);
+    assert_eq!(
+        outcome.moved_ids,
+        vec![directory.id.clone(), file.id.clone()]
+    );
+    assert_eq!(outcome.moved_bytes, directory.bytes + file.bytes);
+    assert!(!outcome.history_error);
+
+    assert!(!path_exists(&directory.path));
+    let moved_dir = format!(
+        "{}/Strata Offload/{}/{}-2",
+        destination.path, directory.owner, directory.name
+    );
+    assert!(path_exists(&format!("{moved_dir}/data.bin")));
+    assert_eq!(std::fs::read_to_string(&colliding).unwrap(), "keep");
+    assert!(!path_exists(&file.path));
+    let moved_file = format!(
+        "{}/Strata Offload/{}/{}",
+        destination.path, file.owner, file.name
+    );
+    assert!(path_exists(&moved_file));
+
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event.action, "offload");
+        assert!(!event.failed);
+        assert!(event.message.contains("Test SSD"));
+        assert!(event.message.contains("退避しました"));
+    }
+    assert_eq!(events[0].bytes, Some(directory.bytes));
+    assert_eq!(events[1].bytes, Some(file.bytes));
+}
+
+#[test]
+fn offload_service_creates_symlinks_at_original_paths_when_enabled() {
+    let case = TempCase::new_in_home();
+    let mut destination = offload_destination(&case);
+    destination.symlink = true;
+    let directory = support_item(&case, "Slack");
+
+    case.file("old-export.bin", 4096);
+    let file = case
+        .scan()
+        .items
+        .into_iter()
+        .find(|item| item.path == case.path_string("old-export.bin"))
+        .expect("scanned non-cleanup file");
+
+    let mut events: Vec<Activity> = Vec::new();
+    let outcome = OffloadService::new().offload_items(
+        &[directory.clone(), file.clone()],
+        &destination,
+        |event| {
+            events.push(event.clone());
+            Ok(())
+        },
+    );
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.failed, 0);
+    assert_eq!(
+        outcome.moved_ids,
+        vec![directory.id.clone(), file.id.clone()]
+    );
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert!(
+            event
+                .message
+                .ends_with("（元の場所にシンボリックリンクを作成）"),
+            "{}",
+            event.message
+        );
+    }
+
+    let moved_dir = format!(
+        "{}/Strata Offload/{}/{}",
+        destination.path, directory.owner, directory.name
+    );
+    let moved_file = format!(
+        "{}/Strata Offload/{}/{}",
+        destination.path, file.owner, file.name
+    );
+    assert!(path_exists(&format!("{moved_dir}/data.bin")));
+    assert!(path_exists(&moved_file));
+
+    #[cfg(unix)]
+    {
+        for (original, target) in [(&directory.path, &moved_dir), (&file.path, &moved_file)] {
+            let metadata = std::fs::symlink_metadata(original).expect("symlink exists");
+            assert!(metadata.file_type().is_symlink());
+            assert_eq!(
+                std::fs::read_link(original).unwrap(),
+                std::path::PathBuf::from(target)
+            );
+        }
+        assert!(std::fs::read_to_string(format!("{}/data.bin", directory.path)).is_ok());
+        assert!(!std::fs::read_to_string(&file.path).unwrap().is_empty());
+    }
+
+    let case2 = TempCase::new_in_home();
+    let no_link_destination = offload_destination(&case2);
+    assert!(!no_link_destination.symlink);
+    let item = support_item(&case2, "Slack");
+    let outcome = OffloadService::new().offload_items(
+        std::slice::from_ref(&item),
+        &no_link_destination,
+        |_| Ok(()),
+    );
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.failed, 0);
+    assert!(
+        std::fs::symlink_metadata(&item.path).is_err(),
+        "no symlink should remain when disabled"
+    );
+}
+
+#[test]
+fn cloud_provider_and_eviction_capability_detection() {
+    let home = home();
+    let icloud_root = format!("{home}/Library/Mobile Documents/com~apple~CloudDocs");
+    let icloud = format!("{icloud_root}/Documents");
+    assert_eq!(cloud_provider_for_path(&icloud), Some("icloud"));
+    assert_eq!(cloud_provider_for_path(&icloud_root), Some("icloud"));
+    assert!(supports_cloud_evict(&icloud));
+    assert!(supports_cloud_evict(&icloud_root));
+
+    let google = format!("{home}/Library/CloudStorage/GoogleDrive-example@example.com");
+    assert_eq!(cloud_provider_for_path(&google), Some("google-drive"));
+    assert!(supports_cloud_evict(&google));
+
+    let onedrive = format!("{home}/Library/CloudStorage/OneDrive-Example");
+    assert_eq!(cloud_provider_for_path(&onedrive), Some("onedrive"));
+    assert!(supports_cloud_evict(&onedrive));
+
+    let dropbox_cloud = format!("{home}/Library/CloudStorage/Dropbox");
+    assert_eq!(cloud_provider_for_path(&dropbox_cloud), Some("dropbox"));
+    assert!(supports_cloud_evict(&dropbox_cloud));
+
+    let cloud_storage = format!("{home}/Library/CloudStorage");
+    assert!(supports_cloud_evict(&cloud_storage));
+    assert!(supports_cloud_evict(&format!("{cloud_storage}/")));
+    assert_eq!(
+        cloud_provider_for_path(&format!("{cloud_storage}/Box-Box")),
+        Some("box")
+    );
+    assert_eq!(
+        cloud_provider_for_path(&format!("{cloud_storage}/OtherProvider")),
+        Some("cloud-storage")
+    );
+
+    let dropbox = format!("{home}/Dropbox");
+    assert_eq!(cloud_provider_for_path(&dropbox), Some("dropbox"));
+    assert_eq!(cloud_provider_for_path(&format!("{dropbox}/photos")), Some("dropbox"));
+    assert!(!supports_cloud_evict(&dropbox));
+    assert!(!supports_cloud_evict(&format!("{dropbox}/photos")));
+
+    assert_eq!(cloud_provider_for_path("/Volumes/ExternalSSD"), None);
+    assert!(!supports_cloud_evict("/Volumes/ExternalSSD"));
+}
+
+#[test]
+fn offload_service_reports_cloud_sync_pending_without_fake_eviction() {
+    let case = TempCase::new_in_home();
+    let path = case.root_path("cloud");
+    std::fs::create_dir_all(&path).unwrap();
+    let destination = ExternalStorage {
+        id: "cloud-test".to_string(),
+        name: "Test Cloud".to_string(),
+        kind: ExternalStorageKind::Cloud,
+        path: path.to_string_lossy().into_owned(),
+        provider: Some("dropbox".to_string()),
+        symlink: false,
+    };
+    let item = support_item(&case, "Slack");
+    let mut events: Vec<Activity> = Vec::new();
+    let outcome = OffloadService::new().offload_items(
+        std::slice::from_ref(&item),
+        &destination,
+        |event| {
+            events.push(event.clone());
+            Ok(())
+        },
+    );
+    assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+    assert_eq!(outcome.failed, 0);
+    assert_eq!(outcome.moved_ids, vec![item.id.clone()]);
+    assert_eq!(outcome.evicted, 0);
+    assert_eq!(outcome.pending_sync, 1);
+    assert!(!path_exists(&item.path));
+    let target = format!(
+        "{}/Strata Offload/{}/{}",
+        destination.path, item.owner, item.name
+    );
+    assert!(path_exists(&format!("{target}/data.bin")));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].action, "offload");
+    assert!(!events[0].failed);
+    assert_eq!(
+        events[0].message,
+        format!(
+            "Test Cloud に移動しました。同期アプリ側で「オンラインのみ」に設定すると内蔵 SSD の空きが増えます（{target}）"
+        )
+    );
+}
+
+#[test]
+fn offload_service_refuses_protected_paths_and_moving_into_itself() {
+    let case = TempCase::new_in_home();
+    let destination = offload_destination(&case);
+    let base = support_item(&case, "Slack");
+    let home = home();
+    let protected_paths = [format!("{home}/Downloads"), LocalStore::user_root()];
+    for path in protected_paths {
+        let mut protected = base.clone();
+        protected.path = path.clone();
+        protected.identity = FileIdentity::from_path(&path);
+        let mut events: Vec<Activity> = Vec::new();
+        let outcome = OffloadService::new().offload_items(
+            std::slice::from_ref(&protected),
+            &destination,
+            |event| {
+                events.push(event.clone());
+                Ok(())
+            },
+        );
+        assert!(
+            outcome.moved_ids.is_empty(),
+            "protected path moved: {path}"
+        );
+        assert_eq!(outcome.failed, 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].failed);
+        assert_eq!(events[0].action, "offload");
+    }
+
+    let into_self = ExternalStorage {
+        id: "self".to_string(),
+        name: "Self".to_string(),
+        kind: ExternalStorageKind::Ssd,
+        path: base.path.clone(),
+        provider: Some("ssd".to_string()),
+        symlink: false,
+    };
+    let outcome = OffloadService::new().offload_items(
+        std::slice::from_ref(&base),
+        &into_self,
+        |_| Ok(()),
+    );
+    assert!(outcome.moved_ids.is_empty());
+    assert_eq!(outcome.failed, 1);
+    assert!(path_exists(&base.path));
+
+    let nested = format!("{}/nested", base.path);
+    std::fs::create_dir_all(&nested).unwrap();
+    let nested_destination = ExternalStorage {
+        path: nested,
+        ..into_self
+    };
+    let outcome = OffloadService::new().offload_items(
+        std::slice::from_ref(&base),
+        &nested_destination,
+        |_| Ok(()),
+    );
+    assert!(outcome.moved_ids.is_empty());
+    assert_eq!(outcome.failed, 1);
+    assert!(path_exists(&base.path));
+}
+
 #[test]
 fn navigation_routes_allow_only_known_views_and_exact_ids() {
     let id = "7e".repeat(10);

@@ -2,9 +2,34 @@ use crate::actions::Limit;
 use crate::analysis::PlanMetric;
 use crate::live::LiveSample;
 #[cfg(not(target_os = "windows"))]
-use crate::local::home;
+use crate::local::{home, leaf};
 use ahash::AHashMap;
-use strata_platform::running_apps;
+use strata_platform::{running_apps, RunningAppInfo};
+
+pub fn is_user_app_path(path: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        !path.is_empty()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (path.starts_with("/Applications/")
+            || path.starts_with(&format!("{}/Applications/", home()))
+            || path.starts_with("/System/Applications/"))
+            && leaf(path) != "Strata.app"
+    }
+}
+
+pub fn is_terminable_app(app: &RunningAppInfo) -> bool {
+    !app.terminated
+        && matches!(app.activation_policy, 0 | 1)
+        && app.pid != std::process::id() as i32
+        && !matches!(
+            app.bundle_id.as_deref(),
+            Some("jp.co.ai-zen.Strata" | "local.strata.Strata")
+        )
+        && app.path.as_deref().map(is_user_app_path).unwrap_or(false)
+}
 
 // URL requests may only navigate to already-known objects. There are no URL actions for mutations.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,32 +148,13 @@ impl LiveSample {
     pub fn identify_apps(&mut self, limits: &[Limit]) {
         let applications = running_apps();
         let mut paths: AHashMap<i32, String> = AHashMap::new();
-        #[cfg(not(target_os = "windows"))]
-        let applications_root = format!("{}/Applications/", home());
         for app in applications {
-            if app.activation_policy != 0 || app.terminated {
-                continue;
-            }
-            if app.pid == std::process::id() as i32 {
-                continue;
-            }
-            if matches!(
-                app.bundle_id.as_deref(),
-                Some("jp.co.ai-zen.Strata" | "local.strata.Strata")
-            ) {
+            if !is_terminable_app(&app) {
                 continue;
             }
             let Some(path) = app.path else {
                 continue;
             };
-            #[cfg(target_os = "windows")]
-            let allowed = true;
-            #[cfg(not(target_os = "windows"))]
-            let allowed =
-                path.starts_with("/Applications/") || path.starts_with(&applications_root);
-            if !allowed {
-                continue;
-            }
             paths.entry(app.pid).or_insert(path);
         }
         for row in self.rows.iter_mut() {
@@ -161,5 +167,80 @@ impl LiveSample {
                 .iter()
                 .any(|limit| limit.pid == pid && limit.start == row.start);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    fn app(policy: i32, path: &str) -> RunningAppInfo {
+        RunningAppInfo {
+            pid: 4242,
+            name: "Test".to_string(),
+            bundle_id: Some("com.example.Test".to_string()),
+            path: Some(path.to_string()),
+            activation_policy: policy,
+            terminated: false,
+            foreground: false,
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn user_app_path_accepts_user_and_system_applications() {
+        assert!(is_user_app_path("/Applications/Foo.app"));
+        assert!(is_user_app_path(&format!(
+            "{}/Applications/Foo.app",
+            home()
+        )));
+        assert!(is_user_app_path("/System/Applications/Safari.app"));
+        assert!(!is_user_app_path(
+            "/System/Library/CoreServices/Finder.app"
+        ));
+        assert!(!is_user_app_path("/Applications/Strata.app"));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn terminable_app_accepts_regular_and_accessory_user_apps() {
+        assert!(is_terminable_app(&app(0, "/Applications/Foo.app")));
+        assert!(is_terminable_app(&app(1, "/Applications/Raycast.app")));
+        assert!(is_terminable_app(&app(
+            1,
+            "/System/Applications/Safari.app"
+        )));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn terminable_app_rejects_ineligible_apps() {
+        assert!(!is_terminable_app(&RunningAppInfo {
+            activation_policy: 2,
+            ..app(1, "/Applications/Foo.app")
+        }));
+        assert!(!is_terminable_app(&RunningAppInfo {
+            terminated: true,
+            ..app(0, "/Applications/Foo.app")
+        }));
+        for bundle_id in ["jp.co.ai-zen.Strata", "local.strata.Strata"] {
+            assert!(!is_terminable_app(&RunningAppInfo {
+                bundle_id: Some(bundle_id.to_string()),
+                ..app(0, "/Applications/Strata.app")
+            }));
+        }
+        assert!(!is_terminable_app(&RunningAppInfo {
+            bundle_id: Some("jp.co.ai-zen.Strata".to_string()),
+            ..app(0, "/Applications/Foo.app")
+        }));
+        assert!(!is_terminable_app(&app(
+            0,
+            "/System/Library/CoreServices/Finder.app"
+        )));
+        assert!(!is_terminable_app(&RunningAppInfo {
+            path: None,
+            ..app(0, "/Applications/Foo.app")
+        }));
     }
 }

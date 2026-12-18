@@ -1031,7 +1031,8 @@ fn surge_detects_active_running_app_folder_growth() {
     assert!(surge.reason.contains("3.0 GiB"));
     assert!(surge.reason.contains("1時間"));
     assert!(!surge.next.contains("キャッシュ設定で上限を確認"));
-    assert!(surge.next.contains("整理コマンド"));
+    assert!(surge.next.contains("キャッシュ"));
+    assert!(!surge.next.contains("整理コマンド"));
     let rule = surge.suggested_rule.as_ref().expect("surge rule");
     assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
     assert_eq!(rule.action, RuleAction::Notify);
@@ -1723,11 +1724,12 @@ fn package_store_bundles_frequently_used_global_caches_with_commands_and_monitor
     );
     assert!(packaged.reason.contains("uv 2.5 GiB"));
     assert!(packaged.reason.contains("npm ストア 1.9 GiB"));
-    assert!(packaged.next.contains("uv cache prune"));
-    assert!(packaged.next.contains("npm cache clean --force"));
-    assert!(packaged.next.contains("bun pm cache rm"));
-    assert!(packaged.next.contains("yarn cache clean"));
+    assert!(!packaged.next.contains("uv cache prune"));
+    assert!(!packaged.next.contains("npm cache clean --force"));
+    assert!(!packaged.next.contains("bun pm cache rm"));
+    assert!(!packaged.next.contains("yarn cache clean"));
     assert!(packaged.next.contains("再ダウンロード"));
+    assert!(packaged.tradeoff.is_none());
     let rule = packaged.suggested_rule.as_ref().expect("package store rule");
     assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
     assert_eq!(rule.action, RuleAction::Notify);
@@ -1841,12 +1843,15 @@ fn simulator_advice_bundles_devices_and_skips_stale_hoard_duplicates() {
         simulators.source_url.as_deref(),
         Some("https://github.com/MobAI-App/simslim")
     );
-    assert!(simulators.next.contains("simslim"));
+    assert!(simulators.next.contains("不要な端末"));
+    assert!(!simulators.next.contains("xcrun"));
+    assert!(!simulators.next.contains("brew install"));
+    assert!(!simulators.next.contains("simslim on"));
+    assert!(!simulators.reason.contains("xcrun"));
+    assert!(!simulators.reason.contains("brew install"));
+    assert!(!simulators.reason.contains("simslim on"));
     assert!(simulators.reason.contains(&number(5 * GIB)));
     assert!(simulators.reason.contains(&number(2560 * MIB)));
-    assert!(simulators
-        .next
-        .contains("xcrun simctl delete unavailable"));
     let rule = simulators.suggested_rule.as_ref().expect("simulator rule");
     assert_eq!(rule.trigger, RuleTrigger::Storage);
     assert_eq!(rule.action, RuleAction::Notify);
@@ -1944,7 +1949,9 @@ fn stale_hoard_expands_tool_kinds_and_skips_browser_caches() {
         .iter()
         .find(|a| a.signal.as_deref() == Some("stale-hoard"))
         .expect("mise stale hoard");
-    assert!(hoard.next.contains("mise prune"));
+    assert!(!hoard.next.contains("mise prune"));
+    assert!(hoard.next.contains("ランタイム"));
+    assert_eq!(hoard.command.as_deref(), Some("mise prune"));
     let rule = hoard.suggested_rule.as_ref().expect("stale hoard rule");
     assert_eq!(rule.trigger, RuleTrigger::StorageDelta);
     assert_eq!(rule.action, RuleAction::Notify);
@@ -1973,7 +1980,9 @@ fn stale_hoard_expands_tool_kinds_and_skips_browser_caches() {
         .iter()
         .find(|a| a.signal.as_deref() == Some("stale-hoard"))
         .expect("docker stale hoard");
-    assert!(hoard.next.contains("docker system prune"));
+    assert!(!hoard.next.contains("docker system prune"));
+    assert!(hoard.next.contains("コンテナ"));
+    assert_eq!(hoard.command.as_deref(), Some("docker system prune"));
 
     let model = item(
         &case,

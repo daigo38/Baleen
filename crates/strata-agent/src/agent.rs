@@ -1318,7 +1318,7 @@ impl Agent {
         let valid = row.terminable && ProcessPolicy::valid(row.pid, row.start);
         let matching = app
             .as_ref()
-            .map(|app| app.activation_policy == 0 && app.path == row.app_path)
+            .map(|app| strata_core::is_terminable_app(app) && app.path == row.app_path)
             .unwrap_or(false);
         if !valid || !matching {
             return Err(Failure::new(

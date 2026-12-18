@@ -1,7 +1,7 @@
 use crate::catalog::Catalog;
 use crate::classification::{Classification, NodeDependencies, ProjectContext};
 use crate::discovery::LinkedProjects;
-use crate::local::{key, LocalStore};
+use crate::local::{home, key, subpath, LocalStore};
 use crate::FileIdentity;
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -303,6 +303,185 @@ impl Volume {
             device: v.device,
         })
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExternalStorageKind {
+    Ssd,
+    Cloud,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalStorage {
+    pub id: String,
+    pub name: String,
+    pub kind: ExternalStorageKind,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub symlink: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedStorage {
+    pub name: String,
+    pub kind: ExternalStorageKind,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub supports_evict: bool,
+}
+
+pub fn cloud_provider_for_path(path: &str) -> Option<&'static str> {
+    if path.contains("/Library/Mobile Documents/com~apple~CloudDocs") {
+        Some("icloud")
+    } else if path.contains("/Library/CloudStorage/") {
+        let lower = path.to_lowercase();
+        if lower.contains("googledrive") {
+            Some("google-drive")
+        } else if lower.contains("dropbox") {
+            Some("dropbox")
+        } else if lower.contains("onedrive") {
+            Some("onedrive")
+        } else if lower.contains("box") {
+            Some("box")
+        } else {
+            Some("cloud-storage")
+        }
+    } else if path.ends_with("/Dropbox") || path.contains("/Dropbox/") {
+        Some("dropbox")
+    } else {
+        None
+    }
+}
+
+pub fn supports_cloud_evict(path: &str) -> bool {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = home();
+        let icloud = format!("{home}/Library/Mobile Documents/com~apple~CloudDocs");
+        let cloud_storage = format!("{home}/Library/CloudStorage");
+        subpath(path, &icloud) || subpath(path, &cloud_storage)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn detected_cloud(name: String, path: String) -> DetectedStorage {
+    let volume = Volume::new(&path);
+    let provider = cloud_provider_for_path(&path).map(str::to_string);
+    let supports_evict = supports_cloud_evict(&path);
+    DetectedStorage {
+        name,
+        kind: ExternalStorageKind::Cloud,
+        path,
+        free: volume.as_ref().map(|value| value.free),
+        total: volume.map(|value| value.total),
+        provider,
+        supports_evict,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_external_storages() -> Vec<DetectedStorage> {
+    use std::path::Path;
+
+    let mut detected = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/Volumes") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+            if name.starts_with("com.apple.TimeMachine")
+                || matches!(name.as_str(), "Recovery" | "Preboot" | "VM" | "Update")
+            {
+                continue;
+            }
+            let path = entry.path().to_string_lossy().into_owned();
+            let Some(volume) = Volume::new(&path) else {
+                continue;
+            };
+            if volume.root == "/" {
+                continue;
+            }
+            detected.push(DetectedStorage {
+                name,
+                kind: ExternalStorageKind::Ssd,
+                path,
+                free: Some(volume.free),
+                total: Some(volume.total),
+                provider: Some("ssd".to_string()),
+                supports_evict: false,
+            });
+        }
+    }
+
+    let home = home();
+    let icloud = format!("{home}/Library/Mobile Documents/com~apple~CloudDocs");
+    if Path::new(&icloud).is_dir() {
+        detected.push(detected_cloud("iCloud Drive".to_string(), icloud));
+    }
+
+    let mut has_dropbox = false;
+    let cloud_storage = format!("{home}/Library/CloudStorage");
+    if let Ok(entries) = std::fs::read_dir(&cloud_storage) {
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            if folder.starts_with('.') {
+                continue;
+            }
+            let path = entry.path().to_string_lossy().into_owned();
+            if !Path::new(&path).is_dir() {
+                continue;
+            }
+            let name = if folder.starts_with("GoogleDrive") {
+                "Google Drive".to_string()
+            } else if folder.starts_with("Dropbox") {
+                has_dropbox = true;
+                "Dropbox".to_string()
+            } else if folder.starts_with("OneDrive") {
+                "OneDrive".to_string()
+            } else if folder.starts_with("Box") {
+                "Box".to_string()
+            } else {
+                folder
+            };
+            detected.push(detected_cloud(name, path));
+        }
+    }
+
+    let dropbox = format!("{home}/Dropbox");
+    if !has_dropbox && Path::new(&dropbox).is_dir() {
+        detected.push(detected_cloud("Dropbox".to_string(), dropbox));
+    }
+
+    detected
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_external_storages() -> Vec<DetectedStorage> {
+    Vec::new()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -696,6 +875,8 @@ pub struct Settings {
     pub menu: bool,
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    #[serde(default)]
+    pub external_storages: Vec<ExternalStorage>,
 }
 
 impl Default for Settings {
@@ -711,6 +892,7 @@ impl Default for Settings {
             notify: false,
             menu: false,
             auto_update: true,
+            external_storages: Vec::new(),
         }
     }
 }

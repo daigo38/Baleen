@@ -1,3 +1,4 @@
+use crate::app_request::is_user_app_path;
 use crate::catalog::Catalog;
 use crate::classification::{Classification, Confidence, Entity};
 use crate::local::{epoch, home, leaf, parent, safe_path, LocalStore, GIB, MIB};
@@ -326,10 +327,7 @@ impl SystemProbe {
         origin.purpose = role.clone();
         let installed = bundle
             .as_ref()
-            .map(|value| {
-                value.starts_with("/Applications/")
-                    || value.starts_with(&format!("{}/Applications/", home()))
-            })
+            .map(|value| is_user_app_path(value))
             .unwrap_or(false);
         let adjustable = user
             && !system
@@ -337,11 +335,7 @@ impl SystemProbe {
             && process.pid != std::process::id() as i32
             && !["macOS", "Strata", "Finder", "Dock", "WindowServer", "Simulator"]
                 .contains(&owner.as_str())
-            && ((installed
-                && bundle
-                    .as_ref()
-                    .map(|value| leaf(value) != "Strata.app")
-                    .unwrap_or(false))
+            && (installed
                 || (tool && dev.as_ref().map(|value| !value.protected).unwrap_or(false)));
         RuntimeRow {
             pid: process.pid,
