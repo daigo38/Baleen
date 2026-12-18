@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub mod i18n;
+pub mod tray_glyph;
 
 pub const GIB: u64 = 1 << 30;
 pub const MIB: u64 = 1 << 20;

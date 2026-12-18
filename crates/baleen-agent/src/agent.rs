@@ -1,4 +1,4 @@
-use crate::icon::tray_icon_rgba;
+use baleen_platform::tray_glyph::tray_icon_rgba;
 use crate::lock;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -485,7 +485,7 @@ impl Agent {
         let _ = menu.append(&rescan);
         let _ = menu.append(&muda::PredefinedMenuItem::separator());
         let _ = menu.append(&quit);
-        let size = 22u32;
+        let size = 44u32;
         let Ok(icon) = Icon::from_rgba(tray_icon_rgba(size), size, size) else {
             return;
         };

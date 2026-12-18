@@ -1,5 +1,4 @@
 mod agent;
-mod icon;
 mod lock;
 
 use agent::{Agent, AgentEvent};
