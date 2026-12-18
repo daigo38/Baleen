@@ -2,9 +2,11 @@ use crate::app::{event_values, App, ResultMessage};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use strata_core::{
-    epoch, initial_last_for_schedule, physical_directory, subpath, Activity, Discovery, Failure,
-    Inspector, PlanMetric, Rule, RuleAction, RuleTrigger, SamplePoint, StorageItem,
+    delete_simulator, epoch, erase_simulator, initial_last_for_schedule, physical_directory,
+    subpath, Activity, Discovery, Failure, Inspector, PlanMetric, Rule, RuleAction, RuleTrigger,
+    SamplePoint, StorageItem,
 };
+use crate::app::UserEvent;
 use strata_core::storage::Kind;
 
 impl App {
@@ -107,6 +109,42 @@ impl App {
                 "trash" => self.trash(ids),
                 "restore" => self.restore_event(id),
                 "purge" => self.confirm_purge(id),
+                "sim-erase" | "sim-delete" => {
+                    let udid = obj
+                        .get("udid")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = obj
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let bytes = value_u64(obj.get("bytes")).unwrap_or(0);
+                    let booted = obj
+                        .get("booted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if self.acting {
+                        return Err(Failure::new("別の処理を実行中です。"));
+                    }
+                    self.acting = true;
+                    let action = kind.to_string();
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let result = if action == "sim-erase" {
+                            erase_simulator(&udid, &name, bytes, booted)
+                        } else {
+                            delete_simulator(&udid, &name, bytes, booted)
+                        }
+                        .map_err(|error| error.message);
+                        let _ = proxy.send_event(UserEvent::SimulatorActionDone {
+                            action,
+                            name,
+                            result,
+                        });
+                    });
+                }
                 "lower" | "reset" | "quit" => {
                     let pid = value_i64(obj.get("pid"))
                         .ok_or_else(|| Failure::new("プロセスを選んでください。"))?
@@ -201,6 +239,26 @@ impl App {
                         .set_text(text.to_string())
                         .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
                     self.emit("message", "コマンドをコピーしました。".to_string());
+                }
+                "open-url" => {
+                    let url = obj.get("url").and_then(Value::as_str).unwrap_or("");
+                    if !url.starts_with("https://")
+                        || url.len() > 2048
+                        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        return Err(Failure::new("開ける URL ではありません。"));
+                    }
+                    #[cfg(target_os = "macos")]
+                    let status = std::process::Command::new("/usr/bin/open")
+                        .arg(url)
+                        .spawn();
+                    #[cfg(target_os = "windows")]
+                    let status = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", url])
+                        .spawn();
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    let status = std::process::Command::new("xdg-open").arg(url).spawn();
+                    status.map_err(|_| Failure::new("ブラウザで開けませんでした。"))?;
                 }
                 "setting" => self.update_setting(&id, obj.get("value"))?,
                 "check-update" => self.start_update_check(),

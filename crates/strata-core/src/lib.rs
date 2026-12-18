@@ -17,9 +17,10 @@ pub mod scanner;
 pub mod storage;
 
 pub use actions::{
-    new_uuid, run_automation_script, Activity, CleanupService, DeleteAction, DeleteOutcome,
-    FinderTrash, Limit, ProcessPolicy, Recycler, Review, ReviewLine, TrashAction, TrashOutcome,
-    TrashRecord,
+    delete_simulator, erase_simulator, list_simulators, new_uuid, parse_simctl_devices,
+    run_automation_script, valid_simulator_udid, Activity, CleanupService, DeleteAction,
+    DeleteOutcome, FinderTrash, Limit, ProcessPolicy, Recycler, Review, ReviewLine,
+    SimulatorDevice, TrashAction, TrashOutcome, TrashRecord,
 };
 pub use analysis::{
     evidence_for, initial_last_for_schedule, Advice, AdviceAction, EvidenceRange, PlanMetric,

@@ -105,7 +105,7 @@ export function changesSheet(s: Snapshot, by: Grouping, limit: number): Sheet {
   return {
     title: "容量の推移",
     style: "wide change-sheet",
-    body: `<div class="history-lead"><h3>内蔵ディスク</h3>${chip("過去24時間")}</div>${timeline}
-   ${comparison}<p class="history-explain">スワップは、メモリの一部をディスクに退避した量です。内蔵ディスクの空き容量は、スキャン対象外のファイルや APFS のスナップショットでも変化します。</p>`,
+    body: `<div class="history-lead"><h3>内蔵ディスク</h3></div>${timeline}
+   ${comparison}`,
   };
 }

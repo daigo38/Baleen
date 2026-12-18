@@ -2,6 +2,7 @@ import { attrs, button, chip, esc, icon, badge, pressureLabel } from "./visual";
 import { axisOptions, defaultPins, dimensionNames, GiB, size, total } from "./model";
 import { optionList, settingLine } from "./pages";
 import type {
+  Advice,
   DataItem,
   Rule,
   RuleAction,
@@ -100,10 +101,37 @@ function searchableCombo(
   value: string,
   choices: string[],
   placeholder: string,
+  allowAll = true,
 ) {
-  const listId = id + "-list";
-  const options = choices.map((name) => `<option value="${esc(name)}"></option>`).join("");
-  return `<input type="search" class="combo-input" id="${id}" list="${listId}" aria-label="${esc(label)}" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off"><datalist id="${listId}">${options}</datalist>`;
+  const allOption = allowAll
+    ? `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="" data-text="すべて">すべて</button>`
+    : "";
+  const options = choices
+    .map(
+      (name) =>
+        `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="${esc(name)}" data-text="${esc(name)}">${esc(name)}</button>`,
+    )
+    .join("");
+  return `<div class="combo" data-combo="${id}"><input type="search" class="combo-input" id="${id}" aria-label="${esc(label)}" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off"><div class="combo-menu" hidden>${allOption}${options}</div></div>`;
+}
+function defaultThreshold(
+  t: Trigger,
+  target: string,
+  items: DataItem[] = [],
+  owner?: string,
+) {
+  if (t === "storage") {
+    const bytes = storageSize(items, target, owner);
+    return bytes > 0 ? Math.max(0.1, Math.ceil((bytes / GiB) * 12) / 10) : 5;
+  }
+  if (t === "free") return 30;
+  if (t === "memoryFree") return 2;
+  if (t === "pressure") return 1;
+  if (t === "cpu") return target ? 10 : 80;
+  if (t === "memoryDelta") return target ? 1 : 2;
+  if (t === "freeDelta") return 5;
+  if (t === "storageDelta") return 2;
+  return 1;
 }
 export function initialRule(
   t: Trigger,
@@ -112,32 +140,14 @@ export function initialRule(
   owner?: string,
   action: RuleAction = "notify",
 ): Rule {
-  const bytes = t === "storage" ? storageSize(items, target, owner) : 0;
-  const threshold =
-    t === "storage"
-      ? Math.max(0.1, Math.ceil((bytes / GiB) * 12) / 10)
-      : t === "free"
-        ? 30
-        : t === "memoryFree"
-          ? 2
-          : t === "pressure"
-            ? 1
-            : t === "cpu"
-              ? target
-                ? 5
-                : 80
-              : t === "memoryDelta"
-                ? target
-                  ? 1
-                  : 2
-                : t === "freeDelta"
-                  ? 5
-                  : 1;
+  const threshold = defaultThreshold(t, target, items, owner);
+  const kindTrigger = t === "storage" || t === "storageDelta";
+  const appTrigger = t === "cpu" || t === "memoryDelta";
   const rule: Rule = {
     id: crypto.randomUUID(),
     trigger: t,
     target,
-    storageOwner: (t === "storage" || t === "storageDelta") && owner ? owner : undefined,
+    storageOwner: kindTrigger && owner ? owner : undefined,
     threshold,
     seconds: 60,
     enabled: true,
@@ -151,7 +161,14 @@ export function initialRule(
     rule.scheduleMinute = 0;
     rule.intervalMinutes = 60;
   }
-  if (action === "trash" || action === "delete") rule.actionMinAgeDays = 7;
+  if (action === "trash" || action === "delete") {
+    rule.actionMinAgeDays = 7;
+    if (kindTrigger && target) rule.actionTarget = target;
+    if (owner) rule.actionOwner = owner;
+  } else if (action === "throttle" || action === "quit") {
+    if (appTrigger && target) rule.actionTarget = target;
+    else if (owner) rule.actionTarget = owner;
+  }
   return rule;
 }
 export function ruleFromSuggested(suggested: SuggestedRule, items: DataItem[]): Rule {
@@ -181,15 +198,11 @@ export function ruleFromSuggested(suggested: SuggestedRule, items: DataItem[]): 
   rule.actionMinAgeDays = undefined;
   if (suggested.action === "trash" || suggested.action === "delete") {
     rule.actionMinAgeDays = suggested.actionMinAgeDays ?? 30;
-    if (!kindTrigger) {
-      if (suggested.target) rule.actionTarget = suggested.target;
-      if (suggested.owner) rule.actionOwner = suggested.owner;
-    }
+    if (suggested.target) rule.actionTarget = suggested.target;
+    if (suggested.owner) rule.actionOwner = suggested.owner;
   } else if (suggested.action === "throttle" || suggested.action === "quit") {
-    if (!appTrigger) {
-      const process = suggested.target || suggested.owner || "";
-      if (process) rule.actionTarget = process;
-    }
+    const process = suggested.target || suggested.owner || "";
+    if (process) rule.actionTarget = process;
   }
   if (t === "schedule") {
     rule.scheduleKind = "daily";
@@ -201,6 +214,29 @@ export function ruleFromSuggested(suggested: SuggestedRule, items: DataItem[]): 
     rule.windowMinutes = suggested.windowMinutes ?? (t === "memoryDelta" ? 15 : 60);
   }
   return rule;
+}
+export function ruleFromAdvice(item: Advice, items: DataItem[]): Rule {
+  if (item.suggestedRule) {
+    const merged: SuggestedRule = {
+      ...item.suggestedRule,
+      target: item.suggestedRule.target || (item.type === "memory" || item.type === "cpu" ? item.owner || "" : item.kind || ""),
+      owner: item.suggestedRule.owner ?? (item.type === "inspect" || item.type === "storage" ? item.owner : undefined),
+    };
+    return ruleFromSuggested(merged, items);
+  }
+  if (item.command) {
+    const rule = initialRule("schedule", "", items, undefined, "command");
+    rule.actionCommand = `#!/bin/zsh\n${item.command}`;
+    return rule;
+  }
+  if (item.type === "free") return initialRule("free", "", items);
+  if (item.type === "cpu") return initialRule("cpu", item.owner || "", items, undefined, "throttle");
+  if (item.type === "memory") {
+    return item.owner
+      ? initialRule("memoryDelta", item.owner, items)
+      : initialRule("pressure", "", items);
+  }
+  return initialRule("storage", item.kind || "", items, item.owner);
 }
 export type RuleCategory = "schedule" | "storage" | "memory" | "cpu";
 export type ActionMode = "gui" | "command";
@@ -435,19 +471,15 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
   const thresholdLine =
     t !== "pressure" && t !== "schedule"
       ? settingLine(
-          "どのくらいか",
           thresholdTitle,
+          "",
           `<div class="number"><input type="number" id="rule-threshold" min="0.1" max="${cpu ? 100 : 1000000}" step="0.1" required aria-label="しきい値" value="${r.threshold}"><span>${cpu ? "%" : "GiB"}</span></div>`,
         )
       : "";
   const duration = timed
     ? settingLine(
         "継続時間",
-        t === "pressure"
-          ? "macOS が警告・危険と判定した時間です。"
-          : t === "memoryFree"
-            ? "残量が少ない状態が続いた時間です。"
-            : "",
+        t === "pressure" ? "macOS が警告・危険と判定した時間です。" : "",
         `<select id="rule-seconds" aria-label="継続時間">${optionsFor(
           [30, 60, 120, 300, 600, 1800],
           r.seconds ?? 60,
@@ -458,7 +490,7 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
   const windowLine = windowed
     ? settingLine(
         "比較期間",
-        "直近のこの期間と比べて増減を判定します。",
+        "",
         `<select id="rule-window" aria-label="比較期間">${optionsFor(
           [5, 15, 30, 60, 360, 1440],
           r.windowMinutes ?? (t === "memoryDelta" ? 15 : 60),
@@ -506,36 +538,16 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
       : storageSize(s.scan?.items || [], r.target, r.storageOwner)
     : 0;
   let current = "";
-  if (kindTrigger) current = "対象の合計は " + size(actual) + " です。";
+  if (kindTrigger) current = "現在 " + size(actual);
   else if (t === "free" || t === "freeDelta")
-    current = live ? "現在の空きは " + size(live.free) + " です。" : "";
+    current = live ? "現在 " + size(live.free) : "";
   else if (t === "memoryFree")
-    current = live
-      ? "現在のメモリ残量は " + size(Math.max(0, live.physical - live.used)) + " です。"
-      : "";
+    current = live ? "現在 " + size(Math.max(0, live.physical - live.used)) : "";
   else if (t === "pressure")
-    current = live ? "現在のメモリプレッシャーは " + pressureLabel[live.pressure] + " です。" : "";
+    current = live ? "現在 " + pressureLabel[live.pressure] : "";
   else if (t === "cpu")
-    current = live?.cpu != null ? "現在の CPU 使用率は " + live.cpu.toFixed(1) + "% です。" : "";
-  else if (t === "memoryDelta")
-    current = live ? "現在のメモリ使用量は " + size(live.used) + " です。" : "";
-
-  const effectiveTrigger = t;
-  const effectiveRule: Rule = {
-    ...r,
-    trigger: effectiveTrigger,
-    action: action === "command" ? "notify" : action,
-    actionCommand: undefined,
-    target:
-      category === "storage"
-        ? kindTrigger
-          ? r.target
-          : ""
-        : category === "memory" || category === "cpu"
-          ? r.target
-          : "",
-    storageOwner: category === "storage" && kindTrigger ? r.storageOwner : undefined,
-  };
+    current = live?.cpu != null ? "現在 " + live.cpu.toFixed(1) + "%" : "";
+  else if (t === "memoryDelta") current = live ? "現在 " + size(live.used) : "";
 
   const actionModeTabs = `<input type="hidden" id="rule-action-mode" value="${mode}"><div class="segment" role="tablist" aria-label="アクション設定">${(
     [
@@ -626,9 +638,6 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
       ? note("ゴミ箱を経由せず直接削除します。実行履歴から復元できません。")
       : "";
 
-  const preview = `<details class="code-preview"><summary>対応コードを見る</summary><pre>${esc(
-    generateActionScript(effectiveRule),
-  )}</pre></details>`;
   const codeEditor = `<div class="code-editor-wrap">
     <textarea id="rule-action-command" class="code-editor" rows="7" spellcheck="false" aria-label="コード">${esc(
       r.actionCommand ?? "",
@@ -638,7 +647,7 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
   const actionBody =
     mode === "command"
       ? codeEditor
-      : `${actionLine}${actionDetail}${preview}${deleteWarning}`;
+      : `${actionLine}${actionDetail}${deleteWarning}`;
 
   const footer =
     (exists ? button("delete-rule", "削除", "Trash2", r.id, "quiet") : "") +
@@ -663,7 +672,7 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     foot: footer,
   };
 }
-export function readRule(r: Rule): Rule | undefined {
+export function readRule(r: Rule, items: DataItem[] = []): Rule | undefined {
   const threshold = domElement<HTMLInputElement>("rule-threshold");
   if (
     threshold &&
@@ -758,12 +767,17 @@ export function readRule(r: Rule): Rule | undefined {
     if (!appTargetTrigger) next.ownerID = undefined;
   }
 
+  const triggerChanged = next.trigger !== r.trigger;
   const thresholdValue = threshold
     ? Number.isFinite(threshold.valueAsNumber)
       ? threshold.valueAsNumber
       : Number(threshold.value)
     : r.threshold;
-  next.threshold = Number.isFinite(thresholdValue) ? thresholdValue : r.threshold;
+  next.threshold = triggerChanged
+    ? defaultThreshold(next.trigger, next.target, items, next.storageOwner)
+    : Number.isFinite(thresholdValue)
+      ? thresholdValue
+      : r.threshold;
   next.seconds = seconds ? Number(seconds.value) : r.seconds;
   if (next.trigger === "memoryDelta" || next.trigger === "freeDelta") {
     next.windowMinutes = windowEl
@@ -795,20 +809,29 @@ export function readRule(r: Rule): Rule | undefined {
     actionMinAgeDays: undefined,
   };
   if (guiAction === "throttle" || guiAction === "quit") {
-    const fallback =
-      next.trigger === "cpu" || next.trigger === "memoryDelta" ? next.target : "";
-    const value = actionTargetEl ? actionTargetEl.value : r.actionTarget ?? "";
-    if (!r.actionTarget && value === fallback) {
-      guiCandidate.actionTarget = undefined;
-      guiCandidate.actionOwnerID = undefined;
-    } else {
-      guiCandidate.actionTarget = value || undefined;
-      guiCandidate.actionOwnerID =
-        value && value === r.actionTarget ? r.actionOwnerID : undefined;
-    }
+    const inherited =
+      next.trigger === "cpu" || next.trigger === "memoryDelta"
+        ? next.target
+        : next.storageOwner || "";
+    const value = actionTargetEl
+      ? actionTargetEl.value.trim()
+      : r.actionTarget || inherited;
+    guiCandidate.actionTarget = value || undefined;
+    guiCandidate.actionOwnerID =
+      value && value === r.actionTarget ? r.actionOwnerID : undefined;
   } else if (guiAction === "trash" || guiAction === "delete") {
-    const value = actionTargetEl ? actionTargetEl.value : r.actionTarget ?? "";
-    const owner = actionOwnerEl ? actionOwnerEl.value : r.actionOwner ?? "";
+    const inheritedTarget =
+      next.trigger === "storage" || next.trigger === "storageDelta" ? next.target : "";
+    const inheritedOwner =
+      next.trigger === "storage" || next.trigger === "storageDelta"
+        ? next.storageOwner || ""
+        : "";
+    const value = actionTargetEl
+      ? actionTargetEl.value.trim()
+      : r.actionTarget || inheritedTarget;
+    const owner = actionOwnerEl
+      ? actionOwnerEl.value.trim()
+      : r.actionOwner || inheritedOwner;
     guiCandidate.actionTarget = value || undefined;
     guiCandidate.actionOwner = owner || undefined;
     guiCandidate.actionMinAgeDays = actionAgeEl

@@ -11,7 +11,7 @@ use strata_core::{
     compact, epoch, evidence_for, home, Activity, Advice, AppRequest, CapacityHistory,
     DirectoryContents, Failure, FileIdentity, Limit, LiveSample, LocalStore, PressureEvidence,
     Review, Rule, RuleEvaluator, RuntimeIndex, SamplePoint, ScanProgress, ScanResult, Settings,
-    StorageItem, SystemProbe, Usage,
+    SimulatorDevice, StorageItem, SystemProbe, Usage,
 };
 use strata_platform::CancelToken;
 use tao::event_loop::EventLoopProxy;
@@ -74,6 +74,12 @@ pub enum UserEvent {
     },
     RestoreDone {
         id: String,
+        result: Result<Activity, String>,
+    },
+    SimulatorsLoaded(Vec<SimulatorDevice>),
+    SimulatorActionDone {
+        action: String,
+        name: String,
         result: Result<Activity, String>,
     },
     InspectDone {
@@ -172,6 +178,8 @@ struct StatePayload {
     guard_points: Option<Vec<SamplePoint>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     icons: Option<AHashMap<String, String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    simulators: Vec<SimulatorDevice>,
 }
 
 pub struct App {
@@ -200,6 +208,7 @@ pub struct App {
     pub evidence: PressureEvidence,
     pub advice: Vec<Advice>,
     pub icon_data: AHashMap<String, String>,
+    pub simulators: Vec<SimulatorDevice>,
     pub reviewed: Vec<StorageItem>,
     pub reviewing: bool,
     pub acting: bool,
@@ -327,6 +336,7 @@ impl App {
             },
             advice: Vec::new(),
             icon_data: AHashMap::new(),
+            simulators: Vec::new(),
             reviewed: Vec::new(),
             reviewing: false,
             acting: false,
@@ -663,6 +673,7 @@ impl App {
             } else {
                 None
             },
+            simulators: self.simulators.clone(),
         };
         if history {
             data.samples = Some(self.points.clone());
@@ -681,6 +692,9 @@ impl App {
         }
         if self.visible() {
             self.load_icons();
+        }
+        if !self.testing {
+            self.load_simulators();
         }
         self.refresh(true, false, false);
         if let Some(error) = self.pending_error.take() {
@@ -785,6 +799,9 @@ impl App {
         }
         if self.ready && self.loaded {
             self.last_visible = true;
+            if !self.testing {
+                self.load_simulators();
+            }
             self.refresh(true, false, false);
             if let Some(error) = self.pending_error.take() {
                 self.emit("failure", error);
@@ -851,6 +868,8 @@ impl App {
         self.guard_points.shrink_to_fit();
         self.reviewed.clear();
         self.reviewed.shrink_to_fit();
+        self.simulators.clear();
+        self.simulators.shrink_to_fit();
         if !self.needs_scan_in_background() {
             self.scan = None;
             self.scan_version = None;
@@ -865,6 +884,17 @@ impl App {
         std::thread::spawn(move || {
             let historic = SamplePoint::guard_history(None, now);
             let _ = proxy.send_event(UserEvent::GuardHistory(historic));
+        });
+    }
+
+    pub(crate) fn load_simulators(&self) {
+        if !self.visible() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let list = strata_core::list_simulators();
+            let _ = proxy.send_event(UserEvent::SimulatorsLoaded(list));
         });
     }
 
@@ -1206,6 +1236,34 @@ impl App {
                 self.handle_command_done(rule_title, result)
             }
             UserEvent::RestoreDone { id, result } => self.handle_restore_done(&id, result),
+            UserEvent::SimulatorsLoaded(list) => {
+                if !self.visible() {
+                    return;
+                }
+                self.simulators = list;
+                if self.ready {
+                    self.refresh(false, false, false);
+                }
+            }
+            UserEvent::SimulatorActionDone { action, name, result } => {
+                let _ = (action, name);
+                self.acting = false;
+                match result {
+                    Ok(event) => {
+                        let message = event.message.clone();
+                        if let Err(error) = self.append_to_history(event) {
+                            self.fail(&error.message);
+                        } else {
+                            if self.visible() {
+                                self.emit("done", ResultMessage::new(message, None));
+                            }
+                            self.refresh(false, false, false);
+                        }
+                    }
+                    Err(message) => self.fail(&message),
+                }
+                self.load_simulators();
+            }
             UserEvent::InspectDone { token, result } => {
                 if self.contents_id.as_deref() != Some(token.as_str()) {
                     return;

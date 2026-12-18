@@ -137,20 +137,19 @@ test("tab readings show potential savings totals across storage, memory, and CPU
   const s = sample();
   const html = planPage(s, "storage");
   expect(html).toContain("提案 3 件");
-  expect(html).toContain("10.1<small>GiB</small>");
-  expect(html).toContain("削減・見直し 3 件");
+  expect(html).toContain("−10.1<small>GiB</small>");
   expect(html).toContain("ストレージの最適化");
   expect(html).not.toContain("件をまとめて確認");
-  expect(html).toContain("1<small>GiB</small>");
-  expect(html).toContain("21<small>%</small>");
-  expect(html).toContain("削減見込み · 1 件");
+  expect(html).toContain("−1<small>GiB</small>");
+  expect(html).toContain("−21<small>%</small>");
+  expect(html).toContain("削減見込み");
 
   s.plans.storage = s.plans.storage.filter((a) => a.type !== "storage");
   const onlyChecks = planPage(s, "storage");
   expect(onlyChecks).not.toContain('data-action="candidates-all"');
   expect(onlyChecks).not.toContain('data-action="eligible-all"');
-  expect(onlyChecks).toContain("10<small>GiB</small>");
-  expect(onlyChecks).toContain("削減・見直し 1 件");
+  expect(onlyChecks).toContain("−10<small>GiB</small>");
+  expect(onlyChecks).toContain("削減見込み");
   expect(onlyChecks).toContain('data-advice-type="free"');
 
   s.plans = { storage: [], memory: [], cpu: [] };
@@ -300,8 +299,8 @@ test("strategic advice, candidates, and checks share one ordered storage panel w
   expect(html).not.toContain("ストレージの整理候補");
   expect(html).not.toContain("容量の確認と予防");
   expect(html).toContain("提案 3 件");
-  expect(html).toContain("1<small>GiB</small>");
-  expect(html).toContain("削減・見直し 1 件");
+  expect(html).toContain("−1<small>GiB</small>");
+  expect(html).toContain("削減見込み");
   expect(html).not.toContain('data-action="candidates-all"');
   expect(html).not.toContain('data-action="eligible-all"');
   expect(html).not.toContain("1 件をまとめて確認");
@@ -342,9 +341,8 @@ test("commands, tradeoffs, and sources render with copy buttons and safe links",
     }),
   ];
   const html = planPage(s, "storage");
-  expect(html).toContain('<div class="rec-command"><code>mise prune</code>');
-  expect(html).toContain('data-action="copy-command" data-value="mise"');
-  expect(html).toContain("コピー");
+  expect(html).not.toContain('class="rec-command"');
+  expect(html).not.toContain('data-action="copy-command"');
   expect(html).toContain("古いランタイムは再取得が必要です。");
   expect(html).toContain('href="https://mise.jdx.dev/cli/prune.html"');
   expect(html).toContain('rel="noopener noreferrer"');
@@ -411,7 +409,7 @@ test("consult sheet builds a Japanese prompt and a safe web search link", () => 
   expect(sheet.body).toContain("&quot;App&quot;");
   expect(sheet.body).toContain('data-action="copy-consult" data-value="unknown"');
   expect(sheet.body).toContain("プロンプトをコピー");
-  expect(sheet.body).toContain(
+  expect(sheet.body).not.toContain(
     "下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。",
   );
   const expected =
@@ -444,7 +442,7 @@ test("consult sheet falls back to kind or title when owner is missing", () => {
     expect(prompt).not.toContain("不明");
     const sheet = consultSheet(advice, s);
     expect(sheet.title).toContain(subject);
-    expect(sheet.body).toContain(
+    expect(sheet.body).not.toContain(
       "下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。",
     );
     expect(sheet.body).toContain(encodeURIComponent(subject));
@@ -539,4 +537,62 @@ test("live advice cards offer direct quit and lower-priority actions when safe",
   s.live!.rows[1].adjustable = false;
   s.plans.cpu = [action("cpu", { id: "bg", signal: "background-cpu", owner: "BusyApp" })];
   expect(planPage(s, "cpu")).not.toContain('data-action="advice-lower"');
+});
+test("simulators advice lists devices with sizes, status chips, and erase/delete actions", () => {
+  const s = sample();
+  s.simulators = [
+    {
+      udid: "11111111-1111-4111-8111-111111111111",
+      name: "iPhone 17 Pro",
+      runtime: "iOS 26.2",
+      state: "Shutdown",
+      available: true,
+      bytes: GiB,
+    },
+    {
+      udid: "22222222-2222-4222-8222-222222222222",
+      name: "Apple Watch <SE>",
+      runtime: "watchOS 11.0",
+      state: "Booted",
+      available: false,
+      bytes: 2 * GiB,
+    },
+  ];
+  s.plans.storage = [
+    action("inspect", {
+      id: "simulators",
+      signal: "simulators",
+      itemIDs: ["sim-a"],
+      title: "シミュレータ 3 GiB を整理・軽量化する",
+    }),
+  ];
+  const html = planPage(s, "storage");
+  expect(html).toContain('<div class="sim-list">');
+  expect(html).toContain("Apple Watch &lt;SE&gt;");
+  expect(html).not.toContain("Apple Watch <SE>");
+  expect(html).toContain("watchOS 11.0");
+  expect(html).toContain("iPhone 17 Pro");
+  expect(html).toContain("iOS 26.2");
+  expect(html).toContain("起動中");
+  expect(html).toContain("利用不可");
+  expect(html).toContain("2 GiB");
+  expect(html).toContain("1 GiB");
+  expect(html.indexOf("Apple Watch &lt;SE&gt;")).toBeLessThan(html.indexOf("iPhone 17 Pro"));
+  expect(html).toContain(
+    'data-action="sim-erase" data-value="11111111-1111-4111-8111-111111111111"',
+  );
+  expect(html).toContain(
+    'data-action="sim-delete" data-value="11111111-1111-4111-8111-111111111111"',
+  );
+  expect(html).toContain(
+    'data-action="sim-erase" data-value="22222222-2222-4222-8222-222222222222"',
+  );
+  expect(html).toContain(
+    'data-action="sim-delete" data-value="22222222-2222-4222-8222-222222222222"',
+  );
+  expect(html.match(/データを削除/g)).toHaveLength(2);
+  expect(html.match(/デバイスを削除/g)).toHaveLength(2);
+
+  s.simulators = [];
+  expect(planPage(s, "storage")).not.toContain('<div class="sim-list">');
 });

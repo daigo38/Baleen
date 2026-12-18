@@ -108,7 +108,7 @@ fn make(
 #[test]
 fn embedded_playbooks_parse_and_include_expected_entries() {
     let list = playbooks();
-    assert_eq!(list.len(), 18);
+    assert_eq!(list.len(), 23);
     let mut ids = std::collections::HashSet::new();
     for playbook in list {
         assert!(!playbook.id.is_empty());
@@ -503,7 +503,7 @@ fn simslim_playbook_enriches_simulators_and_adds_missing_simulator_memory_advice
     assert!(simulators.title.contains("シミュレータ"));
     assert_eq!(
         simulators.command.as_deref(),
-        Some("xcrun simctl delete unavailable")
+        Some("xcrun simctl delete unavailable && xcrun simctl runtime delete --notUsedSinceDays 7")
     );
     assert_eq!(
         simulators.source_url.as_deref(),

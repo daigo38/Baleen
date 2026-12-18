@@ -248,6 +248,14 @@ export type Activity = {
   failed: boolean;
 };
 export type Limit = { pid: number; start: number; owner: string; name: string; until: number; rule?: string };
+export type SimulatorDevice = {
+  udid: string;
+  name: string;
+  runtime: string;
+  state: string;
+  available: boolean;
+  bytes: number;
+};
 export type Review = {
   lines: { item: DataItem; warning: string; block?: string }[];
   bytes: number;
@@ -284,6 +292,7 @@ export type Snapshot = {
   plans: Record<Metric, Advice[]>;
   events: Activity[];
   limits: Limit[];
+  simulators?: SimulatorDevice[];
   samples: Point[];
   guardPoints: Point[];
   evidence: Evidence;

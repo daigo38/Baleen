@@ -110,6 +110,221 @@ impl Activity {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulatorDevice {
+    pub udid: String,
+    pub name: String,
+    pub runtime: String,
+    pub state: String,
+    pub available: bool,
+    pub bytes: u64,
+}
+
+fn simulator_runtime_label(key: &str) -> String {
+    let raw = key.rsplit('.').next().unwrap_or(key);
+    let raw = raw.trim_start_matches("SimRuntime.");
+    let mut parts = raw.split('-');
+    let Some(family) = parts.next() else {
+        return key.to_string();
+    };
+    let versions: Vec<&str> = parts.collect();
+    if family.is_empty()
+        || versions.is_empty()
+        || !versions
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return key.to_string();
+    }
+    format!("{} {}", family, versions.join("."))
+}
+
+pub fn parse_simctl_devices(json_str: &str) -> Result<Vec<SimulatorDevice>, Failure> {
+    let value: serde_json::Value = serde_json::from_str(json_str)
+        .map_err(|_| Failure::new("シミュレータ一覧を読み取れませんでした。"))?;
+    let Some(devices) = value.get("devices").and_then(|entry| entry.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let mut list = Vec::new();
+    for (runtime_key, entries) in devices {
+        let Some(entries) = entries.as_array() else {
+            continue;
+        };
+        let runtime = simulator_runtime_label(runtime_key);
+        for entry in entries {
+            let Some(udid) = entry.get("udid").and_then(|field| field.as_str()) else {
+                continue;
+            };
+            if udid.is_empty() {
+                continue;
+            }
+            let name = entry
+                .get("name")
+                .and_then(|field| field.as_str())
+                .unwrap_or("")
+                .to_string();
+            let state = entry
+                .get("state")
+                .and_then(|field| field.as_str())
+                .unwrap_or("Shutdown")
+                .to_string();
+            let available = entry
+                .get("isAvailable")
+                .and_then(|field| field.as_bool())
+                .unwrap_or(false);
+            let bytes = entry
+                .get("dataPathSize")
+                .and_then(|field| field.as_u64())
+                .unwrap_or(0);
+            if bytes == 0 && available {
+                continue;
+            }
+            list.push(SimulatorDevice {
+                udid: udid.to_string(),
+                name,
+                runtime: runtime.clone(),
+                state,
+                available,
+                bytes,
+            });
+        }
+    }
+    list.sort_by(|left, right| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok(list)
+}
+
+#[cfg(target_os = "macos")]
+pub fn list_simulators() -> Vec<SimulatorDevice> {
+    let output = Command::new("/usr/bin/xcrun")
+        .args(["simctl", "list", "devices", "-j"])
+        .stdin(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_simctl_devices(&text).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn list_simulators() -> Vec<SimulatorDevice> {
+    Vec::new()
+}
+
+pub fn valid_simulator_udid(udid: &str) -> bool {
+    let bytes = udid.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            *byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn run_simctl(args: &[&str]) -> Result<String, Failure> {
+    let output = Command::new("/usr/bin/xcrun")
+        .arg("simctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| Failure::new(format!("xcrun を実行できませんでした: {error}")))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if stderr.is_empty() {
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    } else {
+        stderr
+    };
+    if detail.is_empty() {
+        Err(Failure::new("xcrun simctl が失敗しました。"))
+    } else {
+        Err(Failure::new(format!(
+            "xcrun simctl が失敗しました: {}",
+            truncate_command_summary(&detail, 300)
+        )))
+    }
+}
+
+pub fn erase_simulator(
+    udid: &str,
+    name: &str,
+    bytes: u64,
+    booted: bool,
+) -> Result<Activity, Failure> {
+    if !valid_simulator_udid(udid) {
+        return Err(Failure::new("シミュレータの識別子を確認できません。"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (name, bytes, booted);
+        return Err(Failure::new("この操作は macOS でのみ利用できます。"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if booted {
+            let _ = run_simctl(&["shutdown", udid]);
+        }
+        run_simctl(&["erase", udid])?;
+        Ok(Activity::new(
+            "sim-erase",
+            &format!("Simulator · {name}"),
+            "シミュレータのアプリとデータを初期化しました。",
+            Some(bytes),
+            None,
+            false,
+            epoch(),
+        ))
+    }
+}
+
+pub fn delete_simulator(
+    udid: &str,
+    name: &str,
+    bytes: u64,
+    booted: bool,
+) -> Result<Activity, Failure> {
+    if !valid_simulator_udid(udid) {
+        return Err(Failure::new("シミュレータの識別子を確認できません。"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (name, bytes, booted);
+        return Err(Failure::new("この操作は macOS でのみ利用できます。"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if booted {
+            let _ = run_simctl(&["shutdown", udid]);
+        }
+        run_simctl(&["delete", udid])?;
+        Ok(Activity::new(
+            "sim-delete",
+            &format!("Simulator · {name}"),
+            "シミュレータデバイスを削除しました。",
+            Some(bytes),
+            None,
+            false,
+            epoch(),
+        ))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewLine {

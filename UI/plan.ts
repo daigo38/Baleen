@@ -66,17 +66,7 @@ function playbookMeta(a: Advice) {
 
 function suggestion(a: Advice, s: Snapshot) {
   const type = a.type;
-  const label =
-    (a.signal && signalLabels[a.signal]) ||
-    (type === "free"
-      ? "空き容量"
-      : type === "storage"
-        ? "ゴミ箱へ移動"
-        : type === "inspect"
-          ? "内訳を確認"
-          : type === "memory"
-            ? "メモリ"
-            : "CPU");
+  const label = a.signal ? signalLabels[a.signal] || "" : "";
   const kind = type === "storage" || type === "inspect" ? a.kind : "";
   const emblem =
     type === "free"
@@ -95,9 +85,6 @@ function suggestion(a: Advice, s: Snapshot) {
           : "プロセスを確認";
   const glyph = type === "storage" || bundled ? "List" : "ArrowUpRight";
   const value = a.bytes ? size(a.bytes) : "";
-  const command = a.command
-    ? `<div class="rec-command"><code>${esc(a.command)}</code>${button("copy-command", "コピー", "Copy", a.id, "quiet")}</div>`
-    : "";
   const meta = playbookMeta(a);
   const quitRow =
     a.type === "memory" ? liveRow(a, s, (row) => row.terminable) : undefined;
@@ -116,11 +103,31 @@ function suggestion(a: Advice, s: Snapshot) {
     type === "inspect" && trashableItems(a, s).length > 0
       ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft")
       : "";
+  const simList =
+    a.signal === "simulators" && s.simulators?.length
+      ? `<div class="sim-list">${[...s.simulators]
+          .sort((left, right) => right.bytes - left.bytes || left.name.localeCompare(right.name))
+          .map((dev) => {
+            const flags =
+              (dev.state === "Booted" ? chip("起動中", "blue") : "") +
+              (!dev.available ? chip("利用不可", "red") : "");
+            return `<div class="sim-row">
+            <div class="sim-info"><b>${esc(dev.name)}</b><small>${esc(dev.runtime)}</small>${flags}</div>
+            <span class="sim-size">${size(dev.bytes)}</span>
+            <div class="sim-actions">${button("sim-erase", "データを削除", "RotateCcw", dev.udid, "quiet")}${button("sim-delete", "デバイスを削除", "Trash2", dev.udid, "quiet")}</div>
+          </div>`;
+          })
+          .join("")}</div>`
+      : "";
+  const labels =
+    label || value
+      ? `<div class="rec-labels">${label ? chip(label, type === "storage" ? "blue" : type === "inspect" ? "" : type === "memory" ? "green" : type === "free" ? "orange" : "violet") : ""}${value ? `<b>${value}</b>` : ""}</div>`
+      : "";
   return `<article class="recommendation" data-advice-type="${type}">
     <div class="rec-icon">${emblem}</div><div class="rec-body">
-      <div class="rec-labels">${chip(label, type === "storage" ? "blue" : type === "inspect" ? "" : type === "memory" ? "green" : type === "free" ? "orange" : "violet")}${value ? `<b>${value}</b>` : ""}</div>
+      ${labels}
       <h3>${esc(a.title)}</h3><p>${esc(a.reason)} ${esc(a.next)}</p>
-      ${command}${meta}
+      ${simList}${meta}
       <div class="rec-buttons">${primary}
       ${direct}
       ${inspectTrash}
@@ -183,20 +190,20 @@ function summary(s: Snapshot, metric: Metric, items: Advice[]) {
     case "storage": {
       if (!s.scan) return ["—", "未スキャン"];
       if (!items.length) return ["0 B", "削減対象なし"];
-      const { bytes, count: n } = storageTotal(items);
-      return [size(bytes), "削減・見直し " + count(n) + " 件"];
+      const { bytes } = storageTotal(items);
+      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? "削減見込み" : "見直し対象"];
     }
     case "memory": {
       if (!live) return ["—", "計測中"];
       if (!items.length) return ["0 B", "削減対象なし"];
-      const { bytes, owners } = memorySavings(s, items);
-      return [size(bytes), "削減見込み · " + count(owners) + " 件"];
+      const { bytes } = memorySavings(s, items);
+      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? "削減見込み" : "見直し対象"];
     }
     case "cpu": {
       if (live?.cpu == null) return ["—", "計測中"];
       if (!items.length) return ["0%", "削減対象なし"];
-      const { value, owners } = cpuSavings(s, items);
-      return [percent(value), "削減見込み · " + count(owners) + " 件"];
+      const { value } = cpuSavings(s, items);
+      return [value > 0 ? "−" + percent(value) : "0%", value > 0 ? "削減見込み" : "見直し対象"];
     }
   }
 }
@@ -317,7 +324,6 @@ function livePlan(s: Snapshot, metric: LiveMetric, items: Advice[]) {
       <div class="panel-title"><h2>${memory ? "メモリ使用量の上位" : "CPU 使用率の上位"}</h2>
         <button class="link" ${attrs("plan-all")}>プロセス一覧 ${icon("ArrowUpRight", 15)}</button></div>
       <div class="plan-rows">${usageRows(s, metric)}</div>
-      <div class="subnote">${icon("Info", 14)}${memory ? "圧縮・スワップを含む推定値です。合計が物理メモリを超えることがあります。" : "Mac 全体を 100% とした直近の使用率です。"}</div>
     </section>`;
 }
 

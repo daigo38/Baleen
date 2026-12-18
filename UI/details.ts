@@ -47,7 +47,6 @@ import {
   shade,
 } from "./visual";
 import { condition, statusText } from "./pages";
-import { dimText } from "./notes";
 
 export type Sheet = { title: string; body: string; action?: string; foot?: string; style?: string };
 export type Selection = {
@@ -216,7 +215,6 @@ function fileAges(rows: DataItem[]) {
   return `<div class="file-ages"><div class="panel-title"><b>ファイルごとの最終参照・更新</b><span>30日以上 <strong>${size(inactive)}</strong></span></div>
    ${quantities(bins, sum)}
    <div class="age-legend">${bins.map((b) => `<div><span><i style="background:${b.color}"></i>${b.label}</span><b>${size(b.value)}</b></div>`).join("")}</div>
-   <small>参照と更新のうち新しい日を使います。経過日数だけで整理の可否は判断できません。</small>
  </div>`;
 }
 function processes(list: ProcessRow[], s: Snapshot, metric: Metric) {
@@ -231,12 +229,12 @@ function processes(list: ProcessRow[], s: Snapshot, metric: Metric) {
     )
     .join("");
 }
-export function compactRows(list: DataItem[]) {
+export function compactRows(list: DataItem[], omitOwner = false) {
   return list
     .map(
       (i) => `<button class="dir-row" ${attrs("item", i.id)}>
   ${badge(i.kind)}
-  <span class="truncate"><b class="truncate">${esc(i.name)}</b><small class="truncate">${esc(i.owner)}　·　${i.accessed ? "最終参照 " + relative(i.accessed) : "参照記録なし"}</small></span>
+  <span class="truncate"><b class="truncate">${esc(i.name)}</b><small class="truncate">${omitOwner ? "" : esc(i.owner) + "　·　"}${i.accessed ? "最終参照 " + relative(i.accessed) : "参照記録なし"}</small></span>
   <span>${size(i.bytes)}</span>${icon("ChevronRight", 14)}</button>`,
     )
     .join("");
@@ -332,7 +330,11 @@ export function inspectSelection(sel: Selection, s: Snapshot, v: ViewState, limi
     ${uses ? infoRow("前面にした回数（30日間）", count(uses) + " 回") : ""}
   </div>`
       : "";
-  const list = isGroup ? "" : storage ? compactRows(rows.slice(0, limit)) : processes(procs, s, metric);
+  const list = isGroup
+    ? ""
+    : storage
+      ? compactRows(rows.slice(0, limit), !!owner)
+      : processes(procs, s, metric);
   const n = storage ? rows.length : procs.length;
   const add = storage ? rows.filter((i) => i.cleanup) : [];
   const foot = `${allowFocus ? button("focus-map", "マップで絞り込む", "Filter", undefined, "primary") : ""}
@@ -391,9 +393,9 @@ export function itemSheet(item: DataItem, s: Snapshot, selected: boolean): Sheet
     </div>
     <div class="day-strip"><div><span>直近30日の参照日数</span><b>${seen ? item.days + " 日" : "記録なし"}</b></div>
       ${item.dayMask != null ? `<div class="activity-days">${activity}</div><div class="activity-scale"><span>29日前</span><span>計測日</span></div>` : ""}
-      <p>${seen ? `${count(item.files)} ファイル中、${count(item.recent)} 件に直近30日の参照記録があります。` : ""}${dimText.frequency}</p>
+      ${seen && item.files > 1 ? `<p>${count(item.files)} ファイル中、${count(item.recent)} 件に直近30日の参照記録</p>` : ""}
     </div>
-    ${fileAges([item])}
+    ${item.files > 1 ? fileAges([item]) : ""}
     <h3 class="detail-title">整理した場合の影響</h3><p>${esc(warning)}</p>
     ${mayClean && d != null && d < 7 ? note("最近参照されています。作業中のプロジェクトなら残してください。", true) : ""}
     <div class="inline-buttons">${button("monitor-selection", "この容量を監視", "Bell", item.kind, "quiet")}
@@ -477,8 +479,6 @@ export function processSheet(row: ProcessRow, s: Snapshot): Sheet {
       ${limit ? infoRow("優先度を戻す時刻", fmtDate(limit.until)) : ""}</div>
     ${attribution(row)}${resourceStrip(row, s)}
     <h3 class="detail-title">このプロセスへの操作</h3>
-    ${row.adjustable ? `<p>優先度を下げると、ほかの作業に CPU を譲りやすくなります。ディスクやネットワークの処理も遅くなる場合があります。</p>` : ""}
-    ${row.terminable ? "<p>アプリを通常終了すると、このアプリのすべてのウインドウが閉じます。作業を保存してから実行してください。</p>" : ""}
     ${!row.terminable && !row.adjustable ? note("システムや管理対象外のプロセスは確認のみです。関連するアプリやツールから操作してください。") : ""}
     <div class="inline-buttons">${button("rule-owner", "CPU のオートメーション", "ShieldCheck", row.owner, "quiet")}
     </div>`,
@@ -665,8 +665,7 @@ export function consultSheet(a: Advice, s: Snapshot): Sheet {
   const search = consultSearchUrl(a);
   return {
     title: `${consultSubject(a)} の対処法を調べる`,
-    body: `<p class="spaced">下のプロンプトを AI に渡して詳しい対処法を相談するか、Web で検索できます。</p>
-    <pre class="consult-prompt selectable">${esc(prompt)}</pre>
+    body: `<pre class="consult-prompt selectable">${esc(prompt)}</pre>
     <div class="consult-actions">${button("copy-consult", "プロンプトをコピー", "Copy", a.id, "primary")}<a class="button quiet" href="${esc(search)}" target="_blank" rel="noopener noreferrer">${icon("Search", 15)}Web で対処法を検索${icon("ExternalLink", 12)}</a></div>`,
   };
 }

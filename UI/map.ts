@@ -66,9 +66,8 @@ function header(v: ViewState, s: Snapshot, g: Grid, showSearch: boolean) {
   const storage = v.metric === "storage";
   const text = storage ? "容量の内訳" : "プロセスの内訳";
   const qualifier = v.metric === "memory" ? "推定合計 " : v.metric === "cpu" ? "計測分 " : "";
-  const footprint = v.metric === "memory" ? `<span class="footprint-note">圧縮・スワップ分を含む</span>` : "";
   const info = storage ? "スキャン範囲と集計方法" : "使用量の読み方";
-  return `<div class="panel-title"><div class="panel-name"><h2>${text}</h2><button class="tag-total" ${attrs("scope")} data-tip="${info}">${qualifier}${esc(format(g.sum, v.metric))} ${icon("Info", 13)}</button>${footprint}${storage ? `<button class="history-link" ${attrs("changes")}>${icon("ChartSpline", 15)}容量の推移</button>` : ""}</div>
+  return `<div class="panel-title"><div class="panel-name"><h2>${text}</h2><button class="tag-total" ${attrs("scope")} data-tip="${info}">${qualifier}${esc(format(g.sum, v.metric))} ${icon("Info", 13)}</button>${storage ? `<button class="history-link" ${attrs("changes")}>${icon("ChartSpline", 15)}容量の推移</button>` : ""}</div>
     <div class="tool-row">${glyphButton("search", "検索　⌘F", "Search", undefined, showSearch ? "on" : "")}
     ${storage ? glyphButton("filters", "条件を絞り込む", "SlidersHorizontal", undefined, v.age || v.device || v.cleanupOnly ? "on" : "") : ""}
     ${viewModes(v)}</div></div>
@@ -156,15 +155,9 @@ export function sections(
     storage && missing
       ? `<button class="external-note" ${attrs("page", "settings")} data-tip="設定から外部ボリュームのリンク先を追加できます。">外部のリンク先 ${missing} 件は対象外 ${icon("ArrowUpRight", 13)}</button>`
       : "";
-  const hint =
-    mode === "flow"
-      ? "帯や項目を選ぶと内訳を表示"
-      : mode === "matrix"
-        ? "行・列・セルを選んで内訳を表示"
-        : "項目を選ぶと詳細を表示";
   return `${trend(s, v, recent)}
   <section class="panel breakdown"><div id="map-head">${header(v, s, g, showSearch)}</div>
-    <div id="graphic">${chart}${guide}${!pending && countItems ? `<div class="plot-footer"><div class="plot-info">${footer}${scopeNote}</div><span class="hint">${icon("MousePointer2", 13)}${hint}</span></div>` : ""}</div>
+    <div id="graphic">${chart}${guide}${!pending && countItems ? `<div class="plot-footer"><div class="plot-info">${footer}${scopeNote}</div></div>` : ""}</div>
   </section>
   ${pending ? "" : suggestion(s, storage ? c.items : [], v)}
   ${listable ? `<section class="panel ranking"><div class="panel-title"><h2>${storage ? "容量の大きい項目" : metricLabel[v.metric] + " 使用量の上位"}</h2><button class="link" ${attrs("mode", "list")}>一覧を表示 ${icon("ArrowRight", 14)}</button></div>${table()}</section>` : ""}

@@ -42,7 +42,7 @@ export function sidebar(s: Snapshot, v: ViewState) {
     const active = p === v.page;
     const n = p === "plan" ? adviceCount : p === "rules" ? enabledRules : 0;
     const label = n ? title + (p === "rules" ? " 有効 " : " 提案 ") + n + " 件" : title;
-    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${label}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${title}</span>${n ? `<span class="counter" data-tip="${label}">${n}</span>` : ""}</button>`;
+    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${label}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${title}</span>${n ? `<span class="counter">${n}</span>` : ""}</button>`;
   };
   const pins = defaultPins(s.scan?.items || [], s.settings.pins)
     .map((name) => {
@@ -157,9 +157,7 @@ export function metrics(s: Snapshot, v: ViewState) {
       "cpu",
       live?.cpu == null ? "—" : live.cpu.toFixed(1),
       "%",
-      live?.cores.length
-        ? `${live.cores.length} コア <i>·</i> ${v.frozen ? "一時停止" : "リアルタイム"}`
-        : "計測中",
+      live?.cores.length ? `${live.cores.length} コア` : "計測中",
       cpuBars(live?.cores || []),
     )
   );
@@ -177,7 +175,7 @@ export function suggestion(s: Snapshot, visible: DataItem[], v: ViewState) {
   const owner = v.filters.find((f) => !f.members && f.key === "owner")?.value;
   const label = [owner, kind].filter(Boolean).join(" の ");
   if (!amount && label && !v.filters.some((f) => f.members))
-    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(label)} の容量を監視</b><p>設定した容量を超えたときにお知らせします。</p></span><span class="link">オートメーションを作成 ${icon("ArrowRight", 15)}</span></button>`;
+    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(label)} の容量を監視</b></span><span class="link">オートメーションを作成 ${icon("ArrowRight", 15)}</span></button>`;
   if (!amount) return "";
   return `<button class="suggestion" ${attrs("candidates")}><span class="suggest-icon">${icon("Sparkles", 19)}</span><span><b>${s.settings.age}日以上参照・更新がない整理候補</b>
     <p>${matches.length} 件の再生成できるデータ <i>·</i> ${size(amount)}</p></span><span class="link">候補を確認 ${icon("ArrowRight", 15)}</span></button>`;

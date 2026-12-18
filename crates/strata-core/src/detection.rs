@@ -472,7 +472,7 @@ fn growth_guidance(kind: &Kind) -> &'static str {
             "仮想マシンのディスク割り当てやスナップショットを確認してください。"
         }
         k if k == &Kind::SIMULATORS => {
-            "使っていないシミュレータ端末を `xcrun simctl delete unavailable` などで整理してください。"
+            "起動できなくなった古い端末や7日以上未使用のランタイムを xcrun simctl で整理できます。"
         }
         k if k == &Kind::PNPM
             || k == &Kind::NPM
@@ -753,9 +753,9 @@ pub fn simulator_advice(
     let threshold = (((total as f64 / GIB as f64) * 12.0).ceil() / 10.0).max(0.1);
     let simslim = total >= 8 * GIB;
     let next = if simslim {
-        "使っていない端末や古いランタイムを整理できます（例: xcrun simctl delete unavailable）。端末を残したまま軽量化するなら simslim で背景サービスを抑えられます。"
+        "xcrun simctl delete unavailable で起動できなくなった古い端末を削除し、xcrun simctl runtime delete --notUsedSinceDays 7 で7日以上使われていないランタイム本体を削除できます。端末を残したまま軽量化するなら simslim で背景サービスを抑えられます。"
     } else {
-        "使っていない端末や古いランタイムを整理できます（例: xcrun simctl delete unavailable）。"
+        "xcrun simctl delete unavailable で起動できなくなった古い端末を削除し、xcrun simctl runtime delete --notUsedSinceDays 7 で7日以上使われていないランタイム本体を削除できます。"
     };
     vec![Advice {
         id: "simulators".to_string(),
@@ -780,7 +780,10 @@ pub fn simulator_advice(
             window_minutes: None,
             action_min_age_days: None,
         }),
-        command: Some("xcrun simctl delete unavailable".to_string()),
+        command: Some(
+            "xcrun simctl delete unavailable && xcrun simctl runtime delete --notUsedSinceDays 7"
+                .to_string(),
+        ),
         tradeoff: if simslim {
             Some("simslim は Siri・Spotlight・写真解析などの背景サービスを止めるため、それらを使う検証時は解除してください。".to_string())
         } else {

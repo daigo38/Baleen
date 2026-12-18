@@ -324,3 +324,102 @@ fn automation_script_runs_shell_envs_shebang_and_reports_failures() {
     assert!(timeout.message.contains("タイムアウト"));
     assert!(started.elapsed() < Duration::from_secs(4));
 }
+
+#[test]
+fn parse_simctl_devices_formats_runtimes_filters_and_sorts() {
+    let json = r#"{
+      "devices": {
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
+          {
+            "lastBootedAt": "2026-12-01T10:00:00Z",
+            "dataPathSize": 1073741824,
+            "dataPath": "/Users/example/Library/Developer/CoreSimulator/Devices/11111111-1111-4111-8111-111111111111/data",
+            "logPath": "/Users/example/Library/Logs/CoreSimulator/11111111-1111-4111-8111-111111111111",
+            "udid": "11111111-1111-4111-8111-111111111111",
+            "isAvailable": true,
+            "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+            "state": "Shutdown",
+            "name": "iPhone 17 Pro"
+          },
+          {
+            "dataPathSize": 0,
+            "udid": "22222222-2222-4222-8222-222222222222",
+            "isAvailable": true,
+            "state": "Shutdown",
+            "name": "Empty Available"
+          },
+          {
+            "dataPathSize": 0,
+            "udid": "33333333-3333-4333-8333-333333333333",
+            "isAvailable": false,
+            "state": "Shutdown",
+            "name": "Broken Unavailable"
+          }
+        ],
+        "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [
+          {
+            "dataPathSize": 2147483648,
+            "udid": "44444444-4444-4444-8444-444444444444",
+            "isAvailable": true,
+            "state": "Booted",
+            "name": "Apple Watch Series 11"
+          },
+          {
+            "dataPathSize": 2147483648,
+            "udid": "55555555-5555-4555-8555-555555555555",
+            "isAvailable": true,
+            "state": "Shutdown",
+            "name": "Apple Watch SE"
+          }
+        ]
+      }
+    }"#;
+    let devices = parse_simctl_devices(json).expect("parse devices");
+    assert_eq!(
+        devices
+            .iter()
+            .map(|device| (device.name.as_str(), device.runtime.as_str(), device.bytes))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Apple Watch SE", "watchOS 11.0", 2_147_483_648),
+            ("Apple Watch Series 11", "watchOS 11.0", 2_147_483_648),
+            ("iPhone 17 Pro", "iOS 26.2", 1_073_741_824),
+            ("Broken Unavailable", "iOS 26.2", 0),
+        ]
+    );
+    assert_eq!(devices[0].available, true);
+    assert_eq!(devices[0].state, "Shutdown");
+    assert_eq!(devices[1].state, "Booted");
+    assert_eq!(devices[3].available, false);
+    assert_eq!(
+        devices[2].udid,
+        "11111111-1111-4111-8111-111111111111".to_string()
+    );
+    assert!(parse_simctl_devices("not json").is_err());
+}
+
+#[test]
+fn valid_simulator_udid_accepts_uuid_and_rejects_injection() {
+    assert!(valid_simulator_udid(
+        "A1B2C3D4-E5F6-4789-8ABC-DEF012345678"
+    ));
+    assert!(valid_simulator_udid(
+        "a1b2c3d4-e5f6-4789-8abc-def012345678"
+    ));
+    for invalid in [
+        "",
+        "not-a-udid",
+        "11111111-1111-4111-8111-111111111111 ",
+        "11111111-1111-4111-8111-11111111111",
+        "11111111-1111-4111-8111-1111111111111",
+        "11111111-1111-4111-8111-11111111111g",
+        "11111111_1111-4111-8111-111111111111",
+        "11111111-1111-4111-8111-111111111111; rm -rf /",
+        "11111111-1111-4111-8111-111111111111\n",
+        "$(echo pwned)",
+    ] {
+        assert!(!valid_simulator_udid(invalid), "accepted {invalid:?}");
+    }
+    assert!(erase_simulator("bad udid; rm -rf /", "Test", 0, false).is_err());
+    assert!(delete_simulator("$(whoami)", "Test", 0, true).is_err());
+}

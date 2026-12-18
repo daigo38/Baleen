@@ -1,5 +1,5 @@
 import { send } from "./schema";
-import { changeAxis, defaultPins, refineFilters } from "./model";
+import { changeAxis, defaultPins, refineFilters, size } from "./model";
 import { groupChart, groupSheet, openGroup, type GroupDetail } from "./groupDetail";
 import type {
   Contents,
@@ -35,7 +35,7 @@ import {
   initialRule,
   pinsSheet,
   readRule,
-  ruleFromSuggested,
+  ruleFromAdvice,
   ruleSheet,
 } from "./forms";
 import {
@@ -464,21 +464,12 @@ function confirmAdviceProcess(id: string, lower: boolean) {
 function handleAdvice(id: string, rule = false) {
   const item = findAdvice(id);
   if (!item) return;
-  if (rule && item.suggestedRule) {
-    push({ name: "rule", rule: ruleFromSuggested(item.suggestedRule, rawItems()) });
+  if (rule) {
+    push({ name: "rule", rule: ruleFromAdvice(item, rawItems()) });
     return;
   }
   if (item.type === "free") {
-    if (rule) openRule("free");
-    else push({ name: "changes", by: "owner", limit: 24 });
-    return;
-  }
-  if (rule) {
-    openRule(
-      item.type === "cpu" ? "cpu" : item.type === "memory" ? "pressure" : "storage",
-      item.type === "cpu" ? item.owner : item.kind || "",
-      item.type === "inspect" ? item.owner : undefined,
-    );
+    push({ name: "changes", by: "owner", limit: 24 });
     return;
   }
   if (item.type === "storage") {
@@ -858,6 +849,40 @@ function click(action: string, value: string, el: HTMLElement) {
       choose(scopeData.items.filter((i) => ids.has(i.id)));
       break;
     }
+    case "sim-erase":
+    case "sim-delete": {
+      const dev = (s.simulators || []).find((d) => d.udid === value);
+      if (!dev) break;
+      const erase = action === "sim-erase";
+      const detail = `${dev.name}（${dev.runtime}・${size(dev.bytes)}）`;
+      const body = erase
+        ? `${detail}のアプリとデータを初期化します。デバイス自体は残ります。${dev.state === "Booted" ? "起動中のため、先にシャットダウンします。" : ""}`
+        : `${detail}をシミュレータ一覧から完全に削除します。元に戻せません。`;
+      info({
+        title: erase ? "シミュレータのデータを削除" : "シミュレータデバイスを削除",
+        body: note(body, true),
+        foot:
+          button("back", "キャンセル") +
+          (erase
+            ? button("do-sim-erase", "データを削除", "RotateCcw", dev.udid, "soft")
+            : button("do-sim-delete", "デバイスを削除", "Trash2", dev.udid, "danger")),
+      });
+      break;
+    }
+    case "do-sim-erase":
+    case "do-sim-delete": {
+      const dev = (s.simulators || []).find((d) => d.udid === value);
+      if (!dev) break;
+      closeSheet();
+      busy("シミュレータを処理中", "acting");
+      send(action === "do-sim-erase" ? "sim-erase" : "sim-delete", {
+        udid: dev.udid,
+        name: dev.name,
+        bytes: dev.bytes,
+        booted: dev.state === "Booted",
+      });
+      break;
+    }
     case "review-one":
       startReview([value]);
       break;
@@ -959,12 +984,26 @@ function click(action: string, value: string, el: HTMLElement) {
       else send("rule", { rule: { ...rule, enabled: !rule.enabled } });
       break;
     }
+    case "combo-pick": {
+      const targetId = el.dataset.comboTarget;
+      if (targetId && l?.name === "rule") {
+        const input = document.getElementById(targetId) as HTMLInputElement | null;
+        if (input) input.value = value;
+        el.closest(".combo-menu")?.setAttribute("hidden", "");
+        const current = readRule(l.rule, rawItems());
+        if (current) {
+          l.rule = current;
+          drawSheet();
+        }
+      }
+      break;
+    }
     case "rule-category":
     case "rule-action-mode":
       if (l?.name === "rule") {
         const input = document.getElementById(action) as HTMLInputElement | null;
         if (input) input.value = value;
-        const current = readRule(l.rule);
+        const current = readRule(l.rule, rawItems());
         if (current) {
           l.rule = current;
           drawSheet();
@@ -973,7 +1012,7 @@ function click(action: string, value: string, el: HTMLElement) {
       break;
     case "save-rule":
       if (l?.name === "rule") {
-        const rule = readRule(l.rule);
+        const rule = readRule(l.rule, rawItems());
         if (rule) send("rule", { rule });
       }
       break;
@@ -1028,7 +1067,23 @@ function click(action: string, value: string, el: HTMLElement) {
   }
 }
 
+document.addEventListener("mousedown", (event) => {
+  if ((event.target as Element).closest(".combo-option")) event.preventDefault();
+});
 document.addEventListener("click", (event) => {
+  const targetEl = event.target as Element;
+  if (!targetEl.closest(".combo")) {
+    dialog.querySelectorAll<HTMLElement>(".combo-menu").forEach((m) => (m.hidden = true));
+  }
+  const link = targetEl.closest<HTMLAnchorElement>('a[href^="https://"]');
+  if (link) {
+    const native = !!(window.ipc?.postMessage || window.webkit?.messageHandlers?.host?.postMessage);
+    if (native) {
+      event.preventDefault();
+      send("open-url", { url: link.href });
+      return;
+    }
+  }
   const elem = (event.target as Element).closest<HTMLElement>("[data-action]");
   if (elem && !elem.hasAttribute("disabled")) click(elem.dataset.action!, elem.dataset.value || "", elem);
   else if (!menu.contains(event.target as Element)) hideMenu();
@@ -1117,6 +1172,31 @@ document.addEventListener("input", (event) => {
       node.hidden = !node.dataset.text?.normalize().toLowerCase().includes(needle);
     });
   }
+  if (el.classList.contains("combo-input")) {
+    const menuEl = el.parentElement?.querySelector<HTMLElement>(".combo-menu");
+    if (menuEl) {
+      const needle = el.value.trim().toLowerCase().normalize();
+      menuEl.querySelectorAll<HTMLElement>(".combo-option").forEach((opt) => {
+        const text = (opt.dataset.text || "").toLowerCase().normalize();
+        opt.hidden = !!needle && !text.includes(needle);
+      });
+      menuEl.hidden = false;
+    }
+  }
+});
+document.addEventListener("focusin", (event) => {
+  const el = event.target as HTMLElement;
+  if (!el.classList?.contains("combo-input")) return;
+  dialog.querySelectorAll<HTMLElement>(".combo-menu").forEach((m) => (m.hidden = true));
+  const menuEl = el.parentElement?.querySelector<HTMLElement>(".combo-menu");
+  if (menuEl) {
+    const needle = (el as HTMLInputElement).value.trim().toLowerCase().normalize();
+    menuEl.querySelectorAll<HTMLElement>(".combo-option").forEach((opt) => {
+      const text = (opt.dataset.text || "").toLowerCase().normalize();
+      opt.hidden = !!needle && !text.includes(needle);
+    });
+    menuEl.hidden = false;
+  }
 });
 document.addEventListener("change", (event) => {
   const el = event.target as HTMLInputElement,
@@ -1137,7 +1217,7 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (l?.name === "rule" && ruleSelectIds.has(el.id)) {
-    const current = readRule(l.rule);
+    const current = readRule(l.rule, rawItems());
     if (current) {
       l.rule = current;
       drawSheet();
@@ -1242,6 +1322,7 @@ window.strataEvent = (e: Event) => {
       render();
       break;
     case "refresh": {
+      if (!("simulators" in e.payload)) delete s.simulators;
       Object.assign(s, e.payload);
       const active = layer();
       if (active && ["pins", "item", "ignored"].includes(active.name)) drawSheet(true);

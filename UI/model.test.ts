@@ -245,12 +245,12 @@ test("rule defaults cover free space, memory, deltas, CPU and schedules", () => 
   expect(initialRule("memoryFree", "", [])).toMatchObject({ threshold: 2, seconds: 60 });
   expect(initialRule("pressure", "", [])).toMatchObject({ threshold: 1, seconds: 60 });
   expect(initialRule("cpu", "", [])).toMatchObject({ threshold: 80, seconds: 60 });
-  expect(initialRule("cpu", "A", [])).toMatchObject({ threshold: 5, seconds: 60 });
+  expect(initialRule("cpu", "A", [])).toMatchObject({ threshold: 10, seconds: 60 });
   expect(initialRule("memoryDelta", "", [])).toMatchObject({ threshold: 2, windowMinutes: 15 });
   expect(initialRule("memoryDelta", "A", [])).toMatchObject({ threshold: 1, windowMinutes: 15 });
   expect(initialRule("freeDelta", "", [])).toMatchObject({ threshold: 5, windowMinutes: 60 });
   expect(initialRule("storageDelta", "キャッシュ", [], "A")).toMatchObject({
-    threshold: 1,
+    threshold: 2,
     storageOwner: "A",
   });
   expect(initialRule("schedule", "", [])).toMatchObject({
@@ -373,8 +373,8 @@ test("suggested rules become prefilled rules for each trigger and action", () =>
     target: "Worker",
     threshold: 10,
     action: "throttle",
+    actionTarget: "Worker",
   });
-  expect(cpu.actionTarget).toBeUndefined();
 
   const storageDelta = ruleFromSuggested(
     {
@@ -1064,7 +1064,7 @@ test("the hierarchical trigger builder maps categories, scopes and conditions", 
   expect(allStorage).toContain(">残量の変化</option>");
   expect(allStorage).toContain(">容量</option>");
   expect(allStorage).toContain(">容量の変化</option>");
-  expect(allStorage).toContain("対応コードを見る");
+  expect(allStorage).not.toContain("対応コードを見る");
 
   const specificStorage = ruleSheet(snapshot, { ...baseRule, trigger: "storage", target: "キャッシュ" }).body;
   expect(specificStorage).not.toContain(">残量</option>");
@@ -1072,7 +1072,7 @@ test("the hierarchical trigger builder maps categories, scopes and conditions", 
   expect(specificStorage).toContain(">変化</option>");
 
   const allMemory = ruleSheet(snapshot, { ...baseRule, trigger: "pressure" }).body;
-  expect(allMemory).toContain('list="rule-target-list"');
+  expect(allMemory).toContain('data-combo="rule-target"');
   expect(allMemory).toContain(">圧迫状態</option>");
   expect(allMemory).toContain(">残量</option>");
   expect(allMemory).toContain(">変化</option>");
@@ -1209,7 +1209,7 @@ test("action scripts match the GUI actions and pre-populate code mode", () => {
     expect(switched).toBeDefined();
     expect(switched!.trigger).toBe("storage");
     expect(switched!.target).toBe("キャッシュ");
-    expect(switched!.threshold).toBe(12);
+    expect(switched!.threshold).toBe(5);
     expect(switched!.action).toBe("command");
     expect(switched!.actionCommand).toContain("renice +10 -p");
     expect(switched!.actionCommand).toContain('"Worker"');

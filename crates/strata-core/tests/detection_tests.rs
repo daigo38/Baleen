@@ -1835,7 +1835,7 @@ fn simulator_advice_bundles_devices_and_skips_stale_hoard_duplicates() {
     );
     assert_eq!(
         simulators.command.as_deref(),
-        Some("xcrun simctl delete unavailable")
+        Some("xcrun simctl delete unavailable && xcrun simctl runtime delete --notUsedSinceDays 7")
     );
     assert_eq!(
         simulators.source_url.as_deref(),

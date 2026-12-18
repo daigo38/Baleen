@@ -100,13 +100,19 @@ button {
 button:disabled {
   cursor: default;
 }
+button:focus,
 button:focus-visible,
+a:focus,
+a:focus-visible,
+input:focus,
 input:focus-visible,
+select:focus,
 select:focus-visible,
+textarea:focus,
+textarea:focus-visible,
+[tabindex]:focus,
 [tabindex]:focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--blue) 40%, transparent);
-  outline-offset: 2px;
-  border-radius: 6px;
+  outline: none;
 }
 button:active:not(:disabled) {
   filter: brightness(0.95);
@@ -1008,7 +1014,6 @@ nav,
   color: var(--muted);
 }
 .scope-link,
-.hint,
 .subnote {
   display: flex;
   align-items: center;
@@ -2136,6 +2141,86 @@ body.collapsed .pin {
 .inline-buttons .button {
   height: 31px;
 }
+.sim-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin-top: 2px;
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.sim-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border-top: 1px solid var(--rule);
+  min-width: 0;
+}
+.sim-row:first-child {
+  border-top: none;
+}
+.sim-row:hover {
+  background: var(--hover);
+}
+.sim-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  flex: 1;
+  min-width: 0;
+}
+.sim-info b {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sim-info small {
+  font-size: 11.5px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.sim-info .chip {
+  min-height: 19px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  border-radius: 6px;
+}
+.sim-size {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.sim-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.sim-actions .button {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sim-actions .button[data-action="sim-delete"]:hover {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+@media (max-width: 760px) {
+  .sim-row {
+    flex-wrap: wrap;
+  }
+  .sim-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
 .consult-prompt {
   margin: 0 0 14px;
   padding: 13px 15px;
@@ -2172,7 +2257,7 @@ body.collapsed .pin {
 .rule-templates .rule-template {
   gap: 13px;
   justify-content: flex-start;
-  min-height: 94px;
+  align-items: center;
 }
 .rule-template:hover {
   border-color: var(--blue);
@@ -2190,7 +2275,6 @@ body.collapsed .pin {
   font-size: 13.5px;
   font-weight: 600;
 }
-.rule-template p,
 .config-line p,
 .event p {
   font-size: 12px;
@@ -2327,21 +2411,64 @@ input[type="time"] {
   padding-top: 17px;
   border-top: 1px solid var(--line);
 }
-.combo-input {
+.combo {
+  position: relative;
   width: 220px;
   max-width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  color: var(--ink);
+}
+.combo-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.combo-input::placeholder {
+  color: var(--secondary);
 }
 .combo-input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--blue);
+}
+.combo-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+.combo-option {
+  display: block;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.combo-option:hover {
+  background: var(--hover);
 }
 .rule-section-head {
   display: flex;
@@ -2588,9 +2715,6 @@ dialog.wide {
 }
 .sheet-top button:last-child:hover {
   background: var(--hover);
-}
-.sheet-top .glyph:focus-visible {
-  outline-width: 2px;
 }
 #sheet-body {
   min-height: 0;
@@ -3151,14 +3275,10 @@ dialog.change-sheet {
 .history-changes {
   margin-top: 24px;
 }
-.history-changes > p,
-#sheet-body .history-explain {
+.history-changes > p {
   font-size: 11.5px;
   color: var(--muted);
   margin: 5px 0 10px;
-}
-#sheet-body .history-explain {
-  margin: 14px 0 0;
 }
 .change-entry {
   display: grid;
@@ -3271,12 +3391,6 @@ dialog.change-sheet {
   border-radius: 3px;
   margin: 0;
 }
-.file-ages small {
-  font-size: 10px;
-  display: block;
-  margin-top: 7px;
-  line-height: 1.6;
-}
 .folder-filters {
   margin: 16px 0 12px;
 }
@@ -3320,27 +3434,11 @@ dialog.change-sheet {
 .external-note:hover {
   color: var(--blue);
 }
-@media (max-width: 1090px) {
-  .plot-info:has(.external-note) + .hint {
-    display: none;
-  }
-}
 .warning-tick {
   height: 11px;
   width: 3px;
   border-radius: 2px;
   background: #ed9639;
-}
-
-.footprint-note {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-@media (max-width: 1160px) {
-  .footprint-note {
-    display: none;
-  }
 }
 
 /* Keep source evidence and the totals for the entire owner separate from an individual item. */
