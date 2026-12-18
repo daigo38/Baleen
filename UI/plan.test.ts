@@ -113,7 +113,7 @@ function sample(): Snapshot {
       rows: [processRow("Browser", GiB, 2), processRow("Worker", 200 * MiB, 21)],
       skipped: 0,
     },
-    evidence: { normal: 7, warning: 2, critical: 1, groups: [], source: "Strata" },
+    evidence: { normal: 7, warning: 2, critical: 1, groups: [], source: "Baleen" },
   };
 }
 
@@ -218,10 +218,10 @@ test("ranking buttons preserve the identity filter and escape process names and 
 test("the AI sheet explains the selected plan and keeps existing resource-map commands", () => {
   for (const metric of planMetrics) {
     const sheet = exportSheet(1, "storage", undefined, metric);
-    expect(sheet.body).toContain("strata report --plan " + metric);
+    expect(sheet.body).toContain("baleen report --plan " + metric);
     expect(sheet.body).toContain("Mac 全体");
   }
-  expect(exportSheet(2, "memory", ["owner", "role"]).body).toContain("strata live --group-by owner,role");
+  expect(exportSheet(2, "memory", ["owner", "role"]).body).toContain("baleen live --group-by owner,role");
   expect(exportSheet(4, "storage").body).not.toContain("--plan");
 });
 test("detected waste and anomaly signals replace the generic plan label", () => {
@@ -919,9 +919,9 @@ test("offload sheet shows a single destination summary and multiple storage choi
   expect(single.body).toContain('data-check="two" checked');
   expect(single.body).toContain("2 / 2 件");
   expect(single.body).toContain("2 GiB");
-  expect(single.body).toContain("Strata Offload");
+  expect(single.body).toContain("Baleen Offload");
   expect(single.body).toContain(
-    "外付け SSD の「Strata Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
+    "外付け SSD の「Baleen Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
   );
   expect(single.body).not.toContain("ローカル複製の解放");
   expect(single.foot).toContain('data-action="run-offload"');
@@ -942,7 +942,7 @@ test("offload sheet shows a single destination summary and multiple storage choi
   expect(multiple.body).toContain("クラウド");
   expect(multiple.body).toContain("~/iCloud");
   expect(multiple.body).toContain(
-    "クラウド同期フォルダの「Strata Offload」へ移動し、対応サービスではローカル複製の解放を試みます。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
+    "クラウド同期フォルダの「Baleen Offload」へ移動し、対応サービスではローカル複製の解放を試みます。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
   );
   expect(multiple.body).not.toContain("すぐに内蔵 SSD の空き容量が増えます");
   expect(multiple.body).toContain('data-action="external-storage-sheet"');
@@ -999,7 +999,7 @@ test("external storage symlink preference renders in the modal, settings page, a
   const linkedSingle = offloadSheet(items, s, all, linked.id);
   expect(linkedSingle.body).toContain('<span class="chip blue">リンク維持</span>');
   expect(linkedSingle.body).toContain(
-    "外付け SSD の「Strata Offload」フォルダへ移動し、元の場所にシンボリックリンクを残します（SSD 接続中は元のパスのまま参照できます）。",
+    "外付け SSD の「Baleen Offload」フォルダへ移動し、元の場所にシンボリックリンクを残します（SSD 接続中は元のパスのまま参照できます）。",
   );
   expect(linkedSingle.body).not.toContain("移動後は元の場所から削除され");
 
@@ -1007,14 +1007,14 @@ test("external storage symlink preference renders in the modal, settings page, a
   const plainSingle = offloadSheet(items, s, all, plain.id);
   expect(plainSingle.body).not.toContain("リンク維持");
   expect(plainSingle.body).toContain(
-    "外付け SSD の「Strata Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
+    "外付け SSD の「Baleen Offload」フォルダへ移動します。移動後は元の場所から削除され、すぐに内蔵 SSD の空き容量が増えます。",
   );
 
   s.settings.externalStorages = [plain, cloud];
   const mixed = offloadSheet(items, s, all, cloud.id);
   expect(mixed.body.match(/リンク維持/g)?.length).toBe(1);
   expect(mixed.body).toContain(
-    "クラウド同期フォルダの「Strata Offload」へ移動し、元の場所にシンボリックリンクを残します。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
+    "クラウド同期フォルダの「Baleen Offload」へ移動し、元の場所にシンボリックリンクを残します。アップロード完了後にローカル複製が解放されると内蔵 SSD の空き容量が増えます。",
   );
   expect(mixed.body).not.toContain("対応サービスではローカル複製の解放を試みます");
 

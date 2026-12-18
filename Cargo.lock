@@ -93,6 +93,83 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "baleen-agent"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "baleen-core",
+ "baleen-platform",
+ "libc",
+ "muda",
+ "serde",
+ "serde_json",
+ "tao",
+ "tray-icon",
+]
+
+[[package]]
+name = "baleen-app"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "arboard",
+ "baleen-core",
+ "baleen-platform",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "libc",
+ "muda",
+ "plist",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tao",
+ "tray-icon",
+ "wry",
+]
+
+[[package]]
+name = "baleen-cli"
+version = "0.1.0"
+dependencies = [
+ "baleen-core",
+ "baleen-platform",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "baleen-core"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "baleen-platform",
+ "chrono",
+ "libc",
+ "plist",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "baleen-platform"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "base64 0.22.1",
+ "chrono",
+ "core-foundation",
+ "libc",
+ "objc2",
+ "serde",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2507,83 +2584,6 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "strata-agent"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "libc",
- "muda",
- "serde",
- "serde_json",
- "strata-core",
- "strata-platform",
- "tao",
- "tray-icon",
-]
-
-[[package]]
-name = "strata-app"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "arboard",
- "base64 0.22.1",
- "ed25519-dalek",
- "libc",
- "muda",
- "plist",
- "rfd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "strata-core",
- "strata-platform",
- "tao",
- "tray-icon",
- "wry",
-]
-
-[[package]]
-name = "strata-cli"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "strata-core",
- "strata-platform",
-]
-
-[[package]]
-name = "strata-core"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "chrono",
- "libc",
- "plist",
- "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "strata-platform",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "strata-platform"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "base64 0.22.1",
- "chrono",
- "core-foundation",
- "libc",
- "objc2",
- "serde",
- "windows-sys 0.59.0",
-]
 
 [[package]]
 name = "string_cache"

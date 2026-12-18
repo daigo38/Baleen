@@ -294,7 +294,7 @@ export function conditionOptions(
 function scriptProcessTarget(r: Rule) {
   const target =
     r.actionTarget || (r.trigger === "cpu" || r.trigger === "memoryDelta" ? r.target : "");
-  return target || "$STRATA_TARGET";
+  return target || "$BALEEN_TARGET";
 }
 
 export function generateActionScript(r: Rule): string {
@@ -314,7 +314,7 @@ export function generateActionScript(r: Rule): string {
               ? labelKind(r.actionTarget)
               : t("rule.defaultSubject");
       const days = r.actionMinAgeDays ?? 7;
-      return `#!/bin/zsh\n${t("script.targetComment", { subject, days })}\n${t("script.exampleComment")}\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
+      return `#!/bin/zsh\n${t("script.targetComment", { subject, days })}\n${t("script.exampleComment")}\necho "$BALEEN_RULE_TITLE: $BALEEN_MESSAGE"`;
     }
     case "delete": {
       const subject =
@@ -326,13 +326,13 @@ export function generateActionScript(r: Rule): string {
               ? labelKind(r.actionTarget)
               : t("rule.defaultSubject");
       const days = r.actionMinAgeDays ?? 7;
-      return `#!/bin/zsh\n${t("script.deleteComment", { subject, days })}\n${t("script.deleteWarn")}\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
+      return `#!/bin/zsh\n${t("script.deleteComment", { subject, days })}\n${t("script.deleteWarn")}\necho "$BALEEN_RULE_TITLE: $BALEEN_MESSAGE"`;
     }
     case "command":
       return r.actionCommand ?? "";
     case "notify":
     default:
-      return '#!/bin/zsh\nosascript -e "display notification \\"$STRATA_MESSAGE\\" with title \\"Strata\\" subtitle \\"$STRATA_RULE_TITLE\\""';
+      return '#!/bin/zsh\nosascript -e "display notification \\"$BALEEN_MESSAGE\\" with title \\"Baleen\\" subtitle \\"$BALEEN_RULE_TITLE\\""';
   }
 }
 
@@ -649,7 +649,7 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     <textarea id="rule-action-command" class="code-editor" rows="7" spellcheck="false" aria-label="${esc(t("form.codeAria"))}">${esc(
       r.actionCommand ?? "",
     )}</textarea>
-    <p class="code-hint">$STRATA_RULE_TITLE / $STRATA_MESSAGE / $STRATA_TARGET / $STRATA_OWNER</p>
+    <p class="code-hint">$BALEEN_RULE_TITLE / $BALEEN_MESSAGE / $BALEEN_TARGET / $BALEEN_OWNER</p>
   </div>`;
   const actionBody =
     mode === "command"

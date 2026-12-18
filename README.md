@@ -1,6 +1,6 @@
-# Strata
+# Baleen
 
-macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU をまとめて調べられます。Finder の「アプリケーション」から **Strata** を開いてください。Windows 向けには Rust のソースからビルドして使います。
+macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU をまとめて調べられます。Finder の「アプリケーション」から **Baleen** を開いてください。Windows 向けには Rust のソースからビルドして使います。
 
 ## 使い方
 
@@ -37,7 +37,7 @@ macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU �
 - **メモリ**には、現在の使用量とメモリプレッシャー、過去24時間に警告・危険を記録した割合を表示します。
 - **CPU**には、Mac 全体の使用率と負荷を見直す提案を表示します。「使用率の推移を見る」で時間ごとの変化を確認できます。
 
-メモリと CPU は提案がないときも使用量の上位を表示します。行を押すとそのアプリやプロジェクトのプロセスを確認できます。`strata-local://plan/storage`、`strata-local://plan/memory`、`strata-local://plan/cpu` から各タブを直接開けます。
+メモリと CPU は提案がないときも使用量の上位を表示します。行を押すとそのアプリやプロジェクトのプロセスを確認できます。`baleen-local://plan/storage`、`baleen-local://plan/memory`、`baleen-local://plan/cpu` から各タブを直接開けます。
 
 ## 異常と無駄の検知
 
@@ -56,51 +56,51 @@ macOS 14 以降で、アプリやプロジェクトの容量、メモリ、CPU �
 
 「最適化プラン」は、再生成できると判定したデータのうち、一定期間使われていないものを提案します。初期値は30日です。動作中のアプリ、最近前面にしたアプリ、提案から除外した項目は候補から外します。大きくても用途が判断できないデータは、内訳を確認するよう案内します。
 
-- **整理する前に**対象のパス、容量、再インストールの必要性を確認してください。ローカルだけのビルド成果物を残す場合はチェックを外します。Strata は移動前に所有者、ファイルの変化、使用中のファイル、Git の追跡状態を再確認します。macOS から参照できないプロセスの利用状況までは判定できません。
+- **整理する前に**対象のパス、容量、再インストールの必要性を確認してください。ローカルだけのビルド成果物を残す場合はチェックを外します。Baleen は移動前に所有者、ファイルの変化、使用中のファイル、Git の追跡状態を再確認します。macOS から参照できないプロセスの利用状況までは判定できません。
 - **元に戻す**には「実行履歴」を開きます。元の場所に同名の項目がある場合は上書きしません。移動後に履歴を保存できなければ、その場で復元を試みます。
 - **空き容量を増やす**には、ゴミ箱への移動後、不要と確認できた項目を「実行履歴」から1件ずつ完全に削除できます。別の確認画面が開きます。完全に削除した項目は復元できません。ゴミ箱全体を空にする操作はありません。
 - **メモリと CPU** は上部のカードから開きます。対象のプロセスで、通常終了を依頼するか、処理の優先度を10分間下げられます。優先度の変更は CPU・ディスク・通信の処理に影響し、使用率の上限を保証するものではありません。履歴から手動で解除できます。
 - **予防ルール**は、アプリや種類ごとの容量、両者の組み合わせ、内蔵ディスクの空き、メモリプレッシャー、CPU の高負荷を監視します。検出結果は履歴に記録します。macOS への通知は設定で有効にできます。CPU の自動調整は対象を指定し、明示的に有効にした場合だけ動きます。前面に戻るか、10分が経過すると解除します。
 
-ファイルの自動削除、アプリの強制終了、ログイン時の自動起動は行いません。ウインドウ表示中は原則3秒間隔で計測します。ウインドウを閉じた後は、監視ルールやメニューバーが有効な場合、または優先度を調整中の場合に約10秒間隔で計測します。容量ルールの再スキャン間隔は初期値で60分です。⌘Q で Strata を終了すると、監視が止まり、変更した優先度を戻します。
+ファイルの自動削除、アプリの強制終了、ログイン時の自動起動は行いません。ウインドウ表示中は原則3秒間隔で計測します。ウインドウを閉じた後は、監視ルールやメニューバーが有効な場合、または優先度を調整中の場合に約10秒間隔で計測します。容量ルールの再スキャン間隔は初期値で60分です。⌘Q で Baleen を終了すると、監視が止まり、変更した優先度を戻します。
 
 ## 計測範囲と精度
 
 - 標準の対象は、検出して有効にした開発フォルダ、`/Applications` と `~/Applications`、主要なキャッシュ、ログ、開発ツール、識別できたアプリデータです。上のストレージカードはディスク全体、マップはスキャンできた対象の合計です。アクセス権のない場所や、指定していないフォルダは集計に含まれません。
 - スキャン中に見つけたシンボリックリンクはたどりません。開発フォルダや追加フォルダの直下から外付けディスク上のフォルダを指すリンクは、設定からリンク先を確認したうえで追加できます。リンク先の親ディレクトリ全体は追加しません。
 - 容量はファイルが占めるブロックをもとに計算します。ハードリンクは先に見つけた場所で1回だけ数えます。APFS の複製、スナップショット、共有ファイルの影響で、表示した容量と削除後の空き容量の増分は一致しない場合があります。
-- 最終参照はファイルのアクセス日時です。参照日数は、スキャン日を含む30日間でファイルの最終参照日が何日分あるかを数えます。macOS が時刻を更新しない場合もあり、実際に開いた回数は分かりません。アプリは Spotlight の利用情報と、Strata の起動中に前面へ切り替えた回数を別に扱います。
+- 最終参照はファイルのアクセス日時です。参照日数は、スキャン日を含む30日間でファイルの最終参照日が何日分あるかを数えます。macOS が時刻を更新しない場合もあり、実際に開いた回数は分かりません。アプリは Spotlight の利用情報と、Baleen の起動中に前面へ切り替えた回数を別に扱います。
 - CPU はすべてのコアを合わせた状態を100%とします。読み取れないプロセスや計測中に起動・終了した処理があるため、プロセス別の合計と Mac 全体の値には差があります。プロセス別のメモリ推定値には圧縮・スワップ分が含まれ、合計が物理メモリを超えることがあります。
 - 24時間のグラフで空白は未計測の時間です。この Mac に既存の Memory Guard の記録がある場合は、設定に応じて利用します。警告時と正常時に観測された使用量の差だけでは原因を特定できません。
 
 ## ローカルの AI と使う
 
-「AI に渡す」から、日本語の要約または JSON をコピーできます。ファイルに保存する場合は項目ごとのパスを含みます。判定と提案は Mac 内で行い、Strata 自身が外部の AI やサーバーに送信することはありません。レポートにはアプリ名、プロジェクト名、ファイル名が含まれるので、共有前に内容を確認してください。
+「AI に渡す」から、日本語の要約または JSON をコピーできます。ファイルに保存する場合は項目ごとのパスを含みます。判定と提案は Mac 内で行い、Baleen 自身が外部の AI やサーバーに送信することはありません。レポートにはアプリ名、プロジェクト名、ファイル名が含まれるので、共有前に内容を確認してください。
 
 最適化プランの「AI に渡す」では、表示中のタブの提案と、スキャン範囲全体の内訳や Mac 全体の負荷を出力します。CLI では `--plan storage`、`--plan memory`、`--plan cpu` で提案を絞り込めます。JSON の `plan` が選んだ対象、`advice` がその提案です。指定しなければ全種類の提案を返します。
 
-ターミナルの `strata` も同じ計測結果と設定を読みます。標準出力は JSON です。
+ターミナルの `baleen` も同じ計測結果と設定を読みます。標準出力は JSON です。
 
 ```sh
-strata report --text
-strata report --plan memory --text
-strata report --kind pnpm --group-by workspace,purpose --all
-strata report --manager pnpm --purpose 依存パッケージ --group-by project,confidence
-strata report --owner "Google Chrome" --kind キャッシュ
-strata report --folder ~/Projects --group-by folder,frequency --limit 10
-strata scan --text
-strata live --group-by workspace,role --all
+baleen report --text
+baleen report --plan memory --text
+baleen report --kind pnpm --group-by workspace,purpose --all
+baleen report --manager pnpm --purpose 依存パッケージ --group-by project,confidence
+baleen report --owner "Google Chrome" --kind キャッシュ
+baleen report --folder ~/Projects --group-by folder,frequency --limit 10
+baleen scan --text
+baleen live --group-by workspace,role --all
 ```
 
-`report` は前回のスキャンと現在の負荷を使います。`scan` は設定した範囲を計測し直します。`--folder` はスキャン済みのパスを絞り込み、`--group-by` は異なる2軸で集計します。`--all` で小さい項目や交差表のセルも返し、`--paths` で項目のパスを含めます。指定できる軸は `strata --help` で確認できます。
+`report` は前回のスキャンと現在の負荷を使います。`scan` は設定した範囲を計測し直します。`--folder` はスキャン済みのパスを絞り込み、`--group-by` は異なる2軸で集計します。`--all` で小さい項目や交差表のセルも返し、`--paths` で項目のパスを含めます。指定できる軸は `baleen --help` で確認できます。
 
-`strata/2` の JSON では `items[].classification` が所属・判定根拠、`grouped.cells` が交差表です。`resources` は絞り込んだ容量と、その所属全体のメモリ・CPU・プロセス ID を返します。`classification.id` と `ownerID` を照合すると、同名の対象を区別できます。`strata report --owner-id ID` で再度絞り込めます。リソースマップのメモリ・CPU で「AI に渡す」を選ぶと、`processSelection` に選んだプロセスの最新値と交差表を含めます。再計測時に見つからなかったプロセスの数は `requestedCount` と `measuredCount` の差で分かります。
+`baleen/2` の JSON では `items[].classification` が所属・判定根拠、`grouped.cells` が交差表です。`resources` は絞り込んだ容量と、その所属全体のメモリ・CPU・プロセス ID を返します。`classification.id` と `ownerID` を照合すると、同名の対象を区別できます。`baleen report --owner-id ID` で再度絞り込めます。リソースマップのメモリ・CPU で「AI に渡す」を選ぶと、`processSelection` に選んだプロセスの最新値と交差表を含めます。再計測時に見つからなかったプロセスの数は `requestedCount` と `measuredCount` の差で分かります。
 
-`items[].id` を使うと、`strata inspect ID` でフォルダの内訳、`strata review ID` で移動前の確認結果を取得できます。`strata live --pid PID` はプロセス1件の詳細を返します。この3つに `--open` を付けると、該当する画面がアプリで開きます。CLI には削除、終了、優先度変更を直接実行するコマンドはありません。
+`items[].id` を使うと、`baleen inspect ID` でフォルダの内訳、`baleen review ID` で移動前の確認結果を取得できます。`baleen live --pid PID` はプロセス1件の詳細を返します。この3つに `--open` を付けると、該当する画面がアプリで開きます。CLI には削除、終了、優先度変更を直接実行するコマンドはありません。
 
 ## 保存場所とビルド
 
-設定、計測結果、日次の容量スナップショット（最大90日）、復元情報、履歴はユーザーごとの `~/Library/Application Support/Strata/state/` に保存します。復元が必要な間は残してください。ソースからインストールした場合の動作ログはプロジェクト内の `logs/`、アプリ単体を別の Mac で使う場合は `~/Library/Application Support/Strata/logs/` に保存します。アプリの識別情報、ファイル名、サイズ、日時などを使います。個人のファイルの本文、プロセスの起動引数や環境変数は収集しません。
+設定、計測結果、日次の容量スナップショット（最大90日）、復元情報、履歴はユーザーごとの `~/Library/Application Support/Baleen/state/` に保存します。復元が必要な間は残してください。ソースからインストールした場合の動作ログはプロジェクト内の `logs/`、アプリ単体を別の Mac で使う場合は `~/Library/Application Support/Baleen/logs/` に保存します。アプリの識別情報、ファイル名、サイズ、日時などを使います。個人のファイルの本文、プロセスの起動引数や環境変数は収集しません。
 
 ビルドには macOS 14 以降、Rust ツールチェーン（cargo）と Bun を使います。アプリの実行時に Bun やローカルサーバーは不要です。
 
@@ -111,34 +111,35 @@ bun run test
 bun run build
 cargo test --workspace
 scripts/package.sh
-.build/Strata.app/Contents/MacOS/Strata --self-test
+.build/Baleen.app/Contents/MacOS/Baleen --self-test
 ```
 
 Rust のテストでは、一時フォルダに作った別のホーム構成と、自分で起動したテストプロセスを使います。ゴミ箱への移動、復元、完全削除にはテスト用ファイルだけを使います。
 
-`scripts/package.sh` は `.build/Strata.app` を作成します。`rustup target add x86_64-apple-darwin` で Intel 向けターゲットを追加している場合は Apple シリコンと Intel の両方を含むユニバーサルバイナリを作成し、追加していない場合は実行中のアーキテクチャ向けにビルドします。アプリ本体と内蔵 CLI はローカル署名済みです。Apple の公証は受けていないため、ほかの Mac への転送方法によっては起動時に制限がかかります。初回の `scripts/package.sh --install` は `/Applications/Strata.app` と `~/.local/bin/strata` を作成します。アプリ本体だけをコピーした場合も、`Strata.app/Contents/MacOS/strata-cli` を直接実行できます。
+`scripts/package.sh` は `.build/Baleen.app` を作成します。`rustup target add x86_64-apple-darwin` で Intel 向けターゲットを追加している場合は Apple シリコンと Intel の両方を含むユニバーサルバイナリを作成し、追加していない場合は実行中のアーキテクチャ向けにビルドします。アプリ本体と内蔵 CLI はローカル署名済みです。Apple の公証は受けていないため、ほかの Mac への転送方法によっては起動時に制限がかかります。初回の `scripts/package.sh --install` は `/Applications/Baleen.app` と `~/.local/bin/baleen` を作成します。アプリ本体だけをコピーした場合も、`Baleen.app/Contents/MacOS/baleen-cli` を直接実行できます。
 
 Windows では WebView2 Runtime を導入したうえで、Windows 上で `cargo build --release` を実行してビルドします。macOS からは `cargo check --workspace --all-targets --target x86_64-pc-windows-msvc` で Windows 向けのコンパイルを確認できます。`scripts/package.sh` と `--install`／`--update` は macOS 用です。
 
-この方法でインストールしたアプリの更新には、Strata を終了して `scripts/package.sh --update` を使います。既存のアプリを `.build/Strata-previous.zip` に退避します。旧版のプロジェクト内の `state/` は新しい保存先がない場合だけコピーし、元のデータは残します。別の Mac に過去の設定や履歴を持ち込む必要はありません。
+この方法でインストールしたアプリの更新には、Baleen を終了して `scripts/package.sh --update` を使います。既存のアプリを `.build/Baleen-previous.zip` に退避します。旧版のプロジェクト内の `state/` は新しい保存先がない場合だけコピーし、元のデータは残します。別の Mac に過去の設定や履歴を持ち込む必要はありません。
 
 ### ローカル開発での即時反映
 
-UI だけを触るときは `bun run dev:ui`（`scripts/watch-ui.ts`）で `UI/` を監視し、変更を `dist/` に書き出します。アプリと CLI をまとめて起動するときは `bun run dev` を使います。`scripts/dev.sh` は UI の監視をバックグラウンドで動かし、`cargo build -p strata-app -p strata-agent -p strata-cli` のインクリメンタルビルドのあと、`STRATA_UI_DIR=dist`・`STRATA_DEV=1` で `target/debug/Strata` を起動します。`--release` を付けるとリリースビルドを使います。
+UI だけを触るときは `bun run dev:ui`（`scripts/watch-ui.ts`）で `UI/` を監視し、変更を `dist/` に書き出します。アプリと CLI をまとめて起動するときは `bun run dev` を使います。`scripts/dev.sh` は UI の監視をバックグラウンドで動かし、`cargo build -p baleen-app -p baleen-agent -p baleen-cli` のインクリメンタルビルドのあと、`BALEEN_UI_DIR=dist`・`BALEEN_DEV=1` で `target/debug/Baleen` を起動します。`--release` を付けるとリリースビルドを使います。
 
-ローカルに入れたアプリを素早く更新するときは `bun run update:local`（`scripts/package.sh --update --fast --restart`）を使います。`--fast` は `--profile dev-release` と実行中のアーキテクチャ向けだけをビルドし、`--restart` は起動中の Strata と `strata-agent` を終了させて更新後に開き直します。`strata-cli` のスキャン実行中は更新しません。
+ローカルに入れたアプリを素早く更新するときは `bun run update:local`（`scripts/package.sh --update --fast --restart`）を使います。`--fast` は `--profile dev-release` と実行中のアーキテクチャ向けだけをビルドし、`--restart` は起動中の Baleen と `baleen-agent` を終了させて更新後に開き直します。`baleen-cli` のスキャン実行中は更新しません。
 
 ### Web 配布とアプリ内アップデート
 
-GitHub Releases で配るリリースは `scripts/release.sh` で作成します。最初に更新署名用の Ed25519 鍵を作り、公開鍵だけをアプリの `Resources/Info.plist` や配布時の `STRATA_UPDATE_PUBKEY` に設定します。秘密鍵は GCP Secret Manager に保存し、リポジトリや環境ファイルにコミットしません。
+GitHub Releases で配るリリースは `scripts/release.sh` で作成します。最初に更新署名用の Ed25519 鍵を作り、公開鍵だけをアプリの `Resources/Info.plist` や配布時の `BALEEN_UPDATE_PUBKEY` に設定します。秘密鍵は GCP Secret Manager に保存し、リポジトリや環境ファイルにコミットしません。
 
 ```sh
 bun scripts/update-sign.ts keygen
-# 表示された STRATA_UPDATE_PUBKEY を公開鍵として使う
-# STRATA_UPDATE_PRIVATE_KEY は GCP Secret Manager に保存する
-bun scripts/release.sh --repo owner/Strata --version 1.2.3 --notes "変更点"
+# 表示された BALEEN_UPDATE_PUBKEY を公開鍵として使う
+# BALEEN_UPDATE_PRIVATE_KEY は GCP Secret Manager に保存する
 ```
 
-`scripts/release.sh` は `scripts/package.sh` を通して `.build/Strata.app` を署名付きで作り、`.build/release/<version>/` に `Strata-<version>-macos.zip`、`Strata-<version>-macos.dmg`、`latest.json` を生成します。`latest.json` には SHA-256 と、`strata-update-v1` 形式のメッセージに対する Ed25519 署名を `STRATA_UPDATE_PRIVATE_KEY`（または `--key-file`）で入れます。フィード URL は `https://github.com/<owner>/<repo>/releases/latest/download/latest.json` です。
+`bun run release`（`secret-run --env-file .env.release -- scripts/release.sh`）を使うと、`.env.release` の `sm://` 参照から秘密鍵を読み込んでリリースを作成します。直接実行する場合は `scripts/release.sh --version 1.2.3 --notes "変更点"` のように指定します。`--repo` も `BALEEN_GITHUB_REPO` も git の origin もない場合は `daigo38/Baleen` を使います。
 
-Apple の公証を受けるには Developer ID Application の証明書と `xcrun notarytool` のキーチェーンプロファイルを用意し、`STRATA_NOTARY_PROFILE` または `--notary-profile` を指定します。手元だけで確認するときは `bun run release:dry-run`（`scripts/release.sh --ad-hoc`）を使うと、アドホック署名・公証なしで成果物と `latest.json` を作ります。秘密鍵がない場合の `latest.json` は署名が空になるため、そのまま配布には使いません。配布するときは `--publish` を付けるか、表示される `gh release create` コマンドを実行して `.zip`・`.dmg`・`latest.json` をアップロードします。
+`scripts/release.sh` は `scripts/package.sh` を通して `.build/Baleen.app` を署名付きで作り、`.build/release/<version>/` に `Baleen-<version>-macos.zip`、`Baleen-<version>-macos.dmg`、固定名の `Baleen-macos.dmg`、`latest.json` を生成します。`latest.json` には SHA-256 と、`baleen-update-v1` 形式のメッセージに対する Ed25519 署名を `BALEEN_UPDATE_PRIVATE_KEY`（または `--key-file`）で入れます。フィード URL は `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`、固定名 DMG のダウンロード URL は `https://github.com/<owner>/<repo>/releases/latest/download/Baleen-macos.dmg` です。
+
+Apple の公証を受けるには Developer ID Application の証明書と `xcrun notarytool` のキーチェーンプロファイルを用意し、`BALEEN_NOTARY_PROFILE` または `--notary-profile` を指定します。手元だけで確認するときは `bun run release:dry-run`（`scripts/release.sh --ad-hoc`）を使うと、アドホック署名・公証なしで成果物と `latest.json` を作ります。秘密鍵がない場合の `latest.json` は署名が空になるため、そのまま配布には使いません。配布するときは `--publish` を付けるか、表示される `gh release create` コマンドを実行して `.zip`・`.dmg`・`latest.json` をアップロードします。

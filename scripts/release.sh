@@ -4,11 +4,11 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd -P)"
 
 VERSION=""
-REPO="${STRATA_GITHUB_REPO:-}"
-IDENTITY="${STRATA_CODESIGN_IDENTITY:-Developer ID Application: AI-zen K.K. (DW5N293ZSK)}"
+REPO="${BALEEN_GITHUB_REPO:-}"
+IDENTITY="${BALEEN_CODESIGN_IDENTITY:-Developer ID Application: AI-zen K.K. (DW5N293ZSK)}"
 AD_HOC=0
 SKIP_NOTARIZE=0
-NOTARY_PROFILE="${STRATA_NOTARY_PROFILE:-}"
+NOTARY_PROFILE="${BALEEN_NOTARY_PROFILE:-}"
 NOTES=""
 NOTES_FILE=""
 PUBLISH=0
@@ -18,14 +18,14 @@ function usage() {
   cat >&2 <<'EOF'
 Usage: scripts/release.sh [options]
   --version <X.Y.Z>          Release version (default: CFBundleShortVersionString)
-  --repo <owner/repo>        GitHub repository (default: STRATA_GITHUB_REPO or git origin)
-  --identity <identity>      Codesign identity (default: STRATA_CODESIGN_IDENTITY or Developer ID)
+  --repo <owner/repo>        GitHub repository (default: BALEEN_GITHUB_REPO, git origin, or daigo38/Baleen)
+  --identity <identity>      Codesign identity (default: BALEEN_CODESIGN_IDENTITY or Developer ID)
   --ad-hoc                   Use ad-hoc signing and skip notarization (local dry run)
   --skip-notarize            Sign with Developer ID but skip notarytool
-  --notary-profile <profile> Keychain profile for notarytool (default: STRATA_NOTARY_PROFILE)
+  --notary-profile <profile> Keychain profile for notarytool (default: BALEEN_NOTARY_PROFILE)
   --notes <text>             Release notes for latest.json
   --notes-file <path>        Read release notes from a file
-  --key-file <path>          Ed25519 private key file (default: STRATA_UPDATE_PRIVATE_KEY)
+  --key-file <path>          Ed25519 private key file (default: BALEEN_UPDATE_PRIVATE_KEY)
   --publish                  Upload artifacts with gh release create
 EOF
   exit 2
@@ -107,6 +107,9 @@ if [[ -z "$REPO" ]]; then
       ;;
   esac
 fi
+if [[ -z "$REPO" ]]; then
+  REPO="daigo38/Baleen"
+fi
 
 PLIST="Resources/Info.plist"
 PLIST_VERSION="$(plutil -extract CFBundleShortVersionString raw "$PLIST")"
@@ -138,16 +141,16 @@ if [[ -n "$KEY_FILE" && ! -f "$KEY_FILE" ]]; then
   exit 2
 fi
 HAS_PRIVATE_KEY=0
-if [[ -n "$KEY_FILE" || -n "${STRATA_UPDATE_PRIVATE_KEY:-}" ]]; then
+if [[ -n "$KEY_FILE" || -n "${BALEEN_UPDATE_PRIVATE_KEY:-}" ]]; then
   HAS_PRIVATE_KEY=1
 fi
 
 if (( ! AD_HOC )) && (( ! HAS_PRIVATE_KEY )); then
-  echo "Set STRATA_UPDATE_PRIVATE_KEY or pass --key-file (or use --ad-hoc for a local dry run)." >&2
+  echo "Set BALEEN_UPDATE_PRIVATE_KEY or pass --key-file (or use --ad-hoc for a local dry run)." >&2
   exit 2
 fi
 
-PUBKEY="${STRATA_UPDATE_PUBKEY:-}"
+PUBKEY="${BALEEN_UPDATE_PUBKEY:-}"
 if [[ -z "$PUBKEY" ]] && (( HAS_PRIVATE_KEY )); then
   if [[ -n "$KEY_FILE" ]]; then
     PUBKEY="$(bun scripts/update-sign.ts pubkey --key-file "$KEY_FILE")"
@@ -156,20 +159,20 @@ if [[ -z "$PUBKEY" ]] && (( HAS_PRIVATE_KEY )); then
   fi
 fi
 if [[ -z "$PUBKEY" ]]; then
-  echo "Warning: STRATA_UPDATE_PUBKEY is not set; the app bundle will not embed an update public key." >&2
+  echo "Warning: BALEEN_UPDATE_PUBKEY is not set; the app bundle will not embed an update public key." >&2
 fi
 
 NOTARIZE=0
 if (( ! AD_HOC )) && (( ! SKIP_NOTARIZE )); then
   if [[ -z "$NOTARY_PROFILE" ]]; then
-    echo "Set STRATA_NOTARY_PROFILE or pass --notary-profile <profile>, or use --skip-notarize." >&2
+    echo "Set BALEEN_NOTARY_PROFILE or pass --notary-profile <profile>, or use --skip-notarize." >&2
     exit 2
   fi
   NOTARIZE=1
 fi
 
 if (( PUBLISH )) && [[ -z "$REPO" ]]; then
-  echo "--publish requires --repo <owner/repo> or STRATA_GITHUB_REPO." >&2
+  echo "--publish requires --repo <owner/repo> or BALEEN_GITHUB_REPO." >&2
   exit 2
 fi
 
@@ -178,23 +181,24 @@ if [[ -n "$REPO" ]]; then
   FEED_URL="https://github.com/$REPO/releases/latest/download/latest.json"
 fi
 
-echo "Packaging Strata $VERSION (build $BUILD)"
-STRATA_CODESIGN_IDENTITY="$IDENTITY" \
-STRATA_UPDATE_FEED_URL="$FEED_URL" \
-STRATA_UPDATE_PUBKEY="$PUBKEY" \
+echo "Packaging Baleen $VERSION (build $BUILD)"
+BALEEN_CODESIGN_IDENTITY="$IDENTITY" \
+BALEEN_UPDATE_FEED_URL="$FEED_URL" \
+BALEEN_UPDATE_PUBKEY="$PUBKEY" \
 scripts/package.sh
 
-APP="$ROOT/.build/Strata.app"
+APP="$ROOT/.build/Baleen.app"
 RELEASE_DIR="$ROOT/.build/release/$VERSION"
 rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
-ZIP_PATH="$RELEASE_DIR/Strata-$VERSION-macos.zip"
-DMG_PATH="$RELEASE_DIR/Strata-$VERSION-macos.dmg"
+ZIP_PATH="$RELEASE_DIR/Baleen-$VERSION-macos.zip"
+DMG_PATH="$RELEASE_DIR/Baleen-$VERSION-macos.dmg"
+STABLE_DMG_PATH="$RELEASE_DIR/Baleen-macos.dmg"
 LATEST_JSON="$RELEASE_DIR/latest.json"
 
 if (( NOTARIZE )); then
-  echo "Submitting Strata.app for notarization"
-  NOTARIZE_ZIP="$RELEASE_DIR/Strata-app-notarize.zip"
+  echo "Submitting Baleen.app for notarization"
+  NOTARIZE_ZIP="$RELEASE_DIR/Baleen-app-notarize.zip"
   ditto -c -k --keepParent "$APP" "$NOTARIZE_ZIP"
   xcrun notarytool submit "$NOTARIZE_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$APP"
@@ -206,9 +210,9 @@ ditto -c -k --keepParent "$APP" "$ZIP_PATH"
 
 DMG_STAGE="$RELEASE_DIR/.dmg-staging"
 mkdir -p "$DMG_STAGE"
-ditto "$APP" "$DMG_STAGE/Strata.app"
+ditto "$APP" "$DMG_STAGE/Baleen.app"
 ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "Strata" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+hdiutil create -volname "Baleen" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 rm -rf "$DMG_STAGE"
 
 if (( NOTARIZE )); then
@@ -217,10 +221,11 @@ if (( NOTARIZE )); then
   xcrun stapler staple "$DMG_PATH"
   xcrun stapler validate "$DMG_PATH"
 fi
+cp "$DMG_PATH" "$STABLE_DMG_PATH"
 
 SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
 if [[ -n "$REPO" ]]; then
-  DOWNLOAD_URL="https://github.com/$REPO/releases/download/v$VERSION/Strata-$VERSION-macos.zip"
+  DOWNLOAD_URL="https://github.com/$REPO/releases/download/v$VERSION/Baleen-$VERSION-macos.zip"
 else
   DOWNLOAD_URL=""
   echo "Warning: GitHub repo is not configured; latest.json url will be empty." >&2
@@ -254,7 +259,7 @@ const data = {
 writeFileSync(process.env.LATEST_JSON, JSON.stringify(data, null, 2) + "\n");
 '
 
-GH_CMD=(gh release create "v$VERSION" "$ZIP_PATH" "$DMG_PATH" "$LATEST_JSON" --title "Strata $VERSION")
+GH_CMD=(gh release create "v$VERSION" "$ZIP_PATH" "$DMG_PATH" "$STABLE_DMG_PATH" "$LATEST_JSON" --title "Baleen $VERSION")
 if [[ -n "$NOTES" ]]; then
   GH_CMD+=(--notes "$NOTES")
 else
@@ -267,6 +272,7 @@ fi
 echo "Release artifacts:"
 echo "  ZIP:         $ZIP_PATH"
 echo "  DMG:         $DMG_PATH"
+echo "  DMG latest:  $STABLE_DMG_PATH"
 echo "  latest.json: $LATEST_JSON"
 echo "  SHA-256:     $SHA256"
 echo "  Feed URL:    ${FEED_URL:-<not configured>}"

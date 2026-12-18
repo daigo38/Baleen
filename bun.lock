@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "strata-ui",
+      "name": "baleen-ui",
       "devDependencies": {
         "@types/bun": "1.4.5",
         "lucide": "1.91.0",

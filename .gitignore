@@ -1,4 +1,6 @@
 .DS_Store
+.env
+!.env.release
 .build/
 node_modules/
 dist/

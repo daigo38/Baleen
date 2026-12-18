@@ -26,9 +26,9 @@ bun scripts/watch-ui.ts &
 WATCH_PID=$!
 
 if [[ "$PROFILE" == release ]]; then
-  cargo build --release -p strata-app -p strata-agent -p strata-cli
+  cargo build --release -p baleen-app -p baleen-agent -p baleen-cli
 else
-  cargo build -p strata-app -p strata-agent -p strata-cli
+  cargo build -p baleen-app -p baleen-agent -p baleen-cli
 fi
 
-STRATA_UI_DIR="$ROOT/dist" STRATA_DEV=1 "target/$PROFILE/Strata"
+BALEEN_UI_DIR="$ROOT/dist" BALEEN_DEV=1 "target/$PROFILE/Baleen"

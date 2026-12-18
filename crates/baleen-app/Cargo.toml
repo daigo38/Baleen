@@ -1,0 +1,31 @@
+[package]
+name = "baleen-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "Baleen"
+path = "src/main.rs"
+
+[dependencies]
+baleen-core = { path = "../baleen-core" }
+baleen-platform = { path = "../baleen-platform" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ahash = { workspace = true }
+tao = { workspace = true }
+wry = { workspace = true }
+tray-icon = { workspace = true }
+muda = { workspace = true }
+rfd = { workspace = true }
+arboard = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+plist = { workspace = true }
+ed25519-dalek = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+

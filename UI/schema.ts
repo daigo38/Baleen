@@ -366,7 +366,7 @@ declare global {
   interface Window {
     ipc?: { postMessage: (message: string) => void };
     webkit?: { messageHandlers?: { host?: { postMessage: (message: object) => void } } };
-    strataEvent: (event: Event) => void;
+    baleenEvent: (event: Event) => void;
   }
 }
 export function send(type: string, values: Record<string, unknown> = {}) {

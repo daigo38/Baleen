@@ -43,10 +43,13 @@ export function sidebar(s: Snapshot, v: ViewState) {
     const title = t(titleKey);
     const active = p === v.page;
     const n = p === "plan" ? adviceCount : p === "rules" ? enabledRules : 0;
+    const hasUpdate = p === "settings" && s.update?.status === "available";
     const label = n
       ? t(p === "rules" ? "dash.rulesAria" : "dash.proposalsAria", { title, n })
-      : title;
-    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${esc(label)}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${esc(title)}</span>${n ? `<span class="counter">${n}</span>` : ""}</button>`;
+      : hasUpdate
+        ? t("dash.updateAvailableAria", { title })
+        : title;
+    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${esc(label)}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${esc(title)}</span>${n ? `<span class="counter">${n}</span>` : ""}${hasUpdate ? `<i class="nav-dot" aria-hidden="true"></i>` : ""}</button>`;
   };
   const pins = defaultPins(s.scan?.items || [], s.settings.pins)
     .map((name) => {
@@ -60,7 +63,7 @@ export function sidebar(s: Snapshot, v: ViewState) {
       return `<button class="pin ${on ? "selected" : ""}" ${attrs("pin", name)} data-tip="${esc(t("dash.pinTip", { name: label }))}" aria-label="${esc(label)}">${badge(name, 0, 16)}<span class="truncate">${esc(label)}</span><small>${bytes ? size(bytes) : "—"}</small></button>`;
     })
     .join("");
-  return `<button class="brand" ${attrs("page", "map")} aria-label="Strata">${logo}<span>Strata</span></button>
+  return `<button class="brand" ${attrs("page", "map")} aria-label="Baleen">${logo}<span>Baleen</span></button>
     <nav>${link("map")}${link("plan")}${link("rules")}${link("history")}</nav>
     <div class="favorites"><div class="rail-head"><span>${t("dash.pinned")}</span>${glyphButton("pins", t("dash.pinKinds"), "Plus", undefined, "", 15)}</div><div class="pin-items">${pins}</div></div>
     <div class="rail-bottom">${link("settings")}

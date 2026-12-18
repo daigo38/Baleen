@@ -25,7 +25,7 @@ afterAll(() => setLocale("ja"));
 function snapshot(): Snapshot {
   return {
     home: "/Users/me",
-    storePath: "/Users/me/Library/Application Support/Strata",
+    storePath: "/Users/me/Library/Application Support/Baleen",
     guardAvailable: false,
     chip: "Apple M3",
     computer: "Mac",

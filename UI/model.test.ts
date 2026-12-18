@@ -35,6 +35,7 @@ import {
   withRuleActionMode,
 } from "./forms";
 import { describeRule } from "./pages";
+import { sidebar } from "./dashboard";
 import { attrs, badge, esc, ownerIcon } from "./visual";
 import type { DataItem, Point, ProcessRow, Rule, Snapshot, ViewState } from "./schema";
 
@@ -74,6 +75,35 @@ const entry = (owner: string, kind: string, bytes: number): DataItem => ({
   recent: 1,
   errors: 0,
   partial: false,
+});
+
+test("sidebar marks Settings with a dot only when an update is available", () => {
+  const snapshot: Snapshot = {
+    home: "",
+    storePath: "",
+    guardAvailable: false,
+    chip: "",
+    computer: "Mac",
+    appVersion: "1.0.0",
+    update: { status: "idle" },
+    settings: { age: 30, ignore: [], folders: [], guardHistory: false, interval: 60, notify: true, menu: false, autoUpdate: true },
+    rules: [],
+    usage: { last: {}, counts: {} },
+    plans: { storage: [], memory: [], cpu: [] },
+    events: [],
+    limits: [],
+    samples: [],
+    guardPoints: [],
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Baleen" },
+    icons: {},
+  };
+  expect(sidebar(snapshot, base)).not.toContain('class="nav-dot"');
+  const available = sidebar(
+    { ...snapshot, update: { status: "available", version: "2.0.0", message: "Version v2.0.0 is available." } },
+    base,
+  );
+  expect(available).toContain('class="nav-dot"');
+  expect(available).toContain('aria-label="設定、アップデートがあります"');
 });
 
 test("the exact grid keeps every distinct value and conserves every intersection", () => {
@@ -217,7 +247,7 @@ test("process maps track memory and CPU separately across process roles", () => 
   expect(grid(dataPoints([], rows, { ...view, metric: "memory" })).sum).toBe(510);
 });
 
-test("history ignores old and future points and prefers Strata for coincident samples", () => {
+test("history ignores old and future points and prefers Baleen for coincident samples", () => {
   const at = 200000;
   const point = (delta: number, swap: number): Point => ({
     at: at + delta,
@@ -1039,7 +1069,7 @@ test("the hierarchical trigger builder maps categories, scopes and conditions", 
     limits: [],
     samples: [],
     guardPoints: [],
-    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Baleen" },
     icons: {},
   };
   const baseRule: Rule = {
@@ -1108,7 +1138,7 @@ test("action scripts match the GUI actions and pre-populate code mode", () => {
     scheduleMinute: 0,
   };
   expect(generateActionScript(baseRule)).toBe(
-    '#!/bin/zsh\nosascript -e "display notification \\"$STRATA_MESSAGE\\" with title \\"Strata\\" subtitle \\"$STRATA_RULE_TITLE\\""',
+    '#!/bin/zsh\nosascript -e "display notification \\"$BALEEN_MESSAGE\\" with title \\"Baleen\\" subtitle \\"$BALEEN_RULE_TITLE\\""',
   );
   expect(
     generateActionScript({ ...baseRule, trigger: "cpu", target: "Worker", action: "quit" }),
@@ -1125,7 +1155,7 @@ test("action scripts match the GUI actions and pre-populate code mode", () => {
       actionMinAgeDays: 30,
     }),
   ).toBe(
-    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新）\n# 例: 必要に応じて掃除コマンドやスクリプトへ書き換えてください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"',
+    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新）\n# 例: 必要に応じて掃除コマンドやスクリプトへ書き換えてください\necho "$BALEEN_RULE_TITLE: $BALEEN_MESSAGE"',
   );
   expect(
     generateActionScript({
@@ -1136,7 +1166,7 @@ test("action scripts match the GUI actions and pre-populate code mode", () => {
       actionMinAgeDays: 30,
     }),
   ).toBe(
-    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新・完全削除）\n# 注意: 復元できないため削除先パスを確認してから実行してください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"',
+    '#!/bin/zsh\n# 対象: App の キャッシュ（30日以上未更新・完全削除）\n# 注意: 復元できないため削除先パスを確認してから実行してください\necho "$BALEEN_RULE_TITLE: $BALEEN_MESSAGE"',
   );
 
   const gui: Rule = { ...baseRule, action: "throttle", actionTarget: "Worker" };
@@ -1160,14 +1190,14 @@ test("action scripts match the GUI actions and pre-populate code mode", () => {
     limits: [],
     samples: [],
     guardPoints: [],
-    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Baleen" },
     icons: {},
   };
   const html = ruleSheet(snapshot, command).body;
   expect(html).toContain('id="rule-action-command"');
   expect(html).toContain('data-action="rule-action-mode" data-value="command"');
   expect(html).toContain(">コード</button>");
-  expect(html).toContain("$STRATA_RULE_TITLE");
+  expect(html).toContain("$BALEEN_RULE_TITLE");
 
   const values: Record<string, string> = {
     "rule-category": "schedule",
@@ -1236,7 +1266,7 @@ test("delete action renders its fields and warning, and reads them back", () => 
     limits: [],
     samples: [],
     guardPoints: [],
-    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Strata" },
+    evidence: { normal: 0, warning: 0, critical: 0, groups: [], source: "Baleen" },
     icons: {},
   };
   const baseRule: Rule = {

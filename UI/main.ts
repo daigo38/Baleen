@@ -1380,7 +1380,7 @@ function complete() {
   if (layer()?.name === "acting") layers.pop();
   closeSheet();
 }
-window.strataEvent = (e: Event) => {
+window.baleenEvent = (e: Event) => {
   if (!s && e.type !== "init" && e.type !== "failure" && e.type !== "message") return;
   switch (e.type) {
     case "init":

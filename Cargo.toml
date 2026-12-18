@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/strata-platform", "crates/strata-core", "crates/strata-cli", "crates/strata-app", "crates/strata-agent"]
+members = ["crates/baleen-platform", "crates/baleen-core", "crates/baleen-cli", "crates/baleen-app", "crates/baleen-agent"]
 
 [workspace.package]
 version = "0.1.0"

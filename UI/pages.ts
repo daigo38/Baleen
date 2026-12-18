@@ -315,7 +315,7 @@ function settingsPage(s: Snapshot) {
    ${settingLine(t("settings.languageTitle"), t("settings.languageDesc"), `<select data-language aria-label="${esc(t("settings.languageAria"))}">${optionList(["auto", "en", "zh", "ja"], a.language ?? "auto", (n) => languageLabel(String(n)))}</select>`)}
  </section>
  <section class="panel"><div class="panel-title"><h2>${t("settings.updateTitle")}</h2>${update.status === "available" && update.version ? chip("v" + update.version, "green") : ""}</div>
-   ${settingLine("Strata v" + s.appVersion, update.message ?? "", `<div class="inline-buttons">${updateButtons}</div>`)}
+   ${settingLine("Baleen v" + s.appVersion, update.message ?? "", `<div class="inline-buttons">${updateButtons}</div>`)}
    ${update.status === "available" && update.notes ? `<p class="footnote">${esc(update.notes).replaceAll("\n", "<br>")}</p>` : ""}
    ${settingLine(t("settings.checkAtLaunch"), "", toggle("setting", a.autoUpdate, t("settings.checkAtLaunchToggle"), "autoUpdate"))}
  </section>

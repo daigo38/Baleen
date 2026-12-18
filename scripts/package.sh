@@ -19,76 +19,75 @@ if (( RESTART )) && [[ "$MODE" != update ]]; then
   echo "--restart can only be used with --update." >&2
   exit 2
 fi
-SIGN_IDENTITY="${STRATA_CODESIGN_IDENTITY:--}"
+SIGN_IDENTITY="${BALEEN_CODESIGN_IDENTITY:--}"
 SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   SIGN_ARGS+=(--timestamp=none)
 else
   SIGN_ARGS+=(--options runtime --timestamp)
 fi
-DEST="$ROOT/.build/Strata.app"
-CLI="$HOME/.local/bin/strata"
-function verifyStrataDestination() {
+DEST="$ROOT/.build/Baleen.app"
+CLI="$HOME/.local/bin/baleen"
+function verifyBaleenDestination() {
   [[ ! -L "$DEST" && -d "$DEST" ]] || return 1
   local bundle_id
   bundle_id="$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist" 2>/dev/null || true)"
-  [[ "$bundle_id" == "jp.co.ai-zen.Strata" || "$bundle_id" == "local.strata.Strata" ]] &&
+  [[ "$bundle_id" == "jp.co.ai-zen.Baleen" ]] &&
     [[ -O "$DEST" ]] && codesign --verify --strict --deep "$DEST"
 }
-function quitStrataProcesses() {
+function quitBaleenProcesses() {
   local waited=0
-  if pgrep -x Strata >/dev/null; then
-    osascript -e 'tell application id "jp.co.ai-zen.Strata" to quit' >/dev/null 2>&1 || true
-    osascript -e 'tell application id "local.strata.Strata" to quit' >/dev/null 2>&1 || true
-    while pgrep -x Strata >/dev/null && (( waited < 10 )); do
+  if pgrep -x Baleen >/dev/null; then
+    osascript -e 'tell application id "jp.co.ai-zen.Baleen" to quit' >/dev/null 2>&1 || true
+    while pgrep -x Baleen >/dev/null && (( waited < 10 )); do
       sleep 0.1
       waited=$((waited + 1))
     done
-    if pgrep -x Strata >/dev/null; then
-      pkill -TERM -x Strata 2>/dev/null || true
+    if pgrep -x Baleen >/dev/null; then
+      pkill -TERM -x Baleen 2>/dev/null || true
     fi
   fi
-  pkill -TERM -x strata-agent 2>/dev/null || true
+  pkill -TERM -x baleen-agent 2>/dev/null || true
   waited=0
-  while { pgrep -x Strata >/dev/null || pgrep -x strata-agent >/dev/null; } && (( waited < 40 )); do
+  while { pgrep -x Baleen >/dev/null || pgrep -x baleen-agent >/dev/null; } && (( waited < 40 )); do
     sleep 0.1
     waited=$((waited + 1))
   done
-  if pgrep -x Strata >/dev/null || pgrep -x strata-agent >/dev/null; then
-    echo "Close Strata and wait for background monitoring to finish before updating." >&2
+  if pgrep -x Baleen >/dev/null || pgrep -x baleen-agent >/dev/null; then
+    echo "Close Baleen and wait for background monitoring to finish before updating." >&2
     exit 2
   fi
 }
-function checkStrataUpdate() {
-  if ! verifyStrataDestination || [[ ! -L "$CLI" ]] ||
-      [[ "$(readlink "$CLI")" != "$DEST/Contents/MacOS/strata-cli" ]]; then
+function checkBaleenUpdate() {
+  if ! verifyBaleenDestination || [[ ! -L "$CLI" ]] ||
+      [[ "$(readlink "$CLI")" != "$DEST/Contents/MacOS/baleen-cli" ]]; then
     echo "The installed app or CLI does not match the local installation." >&2
     exit 2
   fi
-  if pgrep -x strata >/dev/null || pgrep -x strata-cli >/dev/null; then
+  if pgrep -x baleen >/dev/null || pgrep -x baleen-cli >/dev/null; then
     echo "Wait for any CLI scans to finish before updating." >&2
     exit 2
   fi
   if (( RESTART )); then
-    quitStrataProcesses
-  elif pgrep -x Strata >/dev/null || pgrep -x strata-agent >/dev/null; then
-    echo "Close Strata and wait for any CLI scans or background monitoring to finish before updating." >&2
+    quitBaleenProcesses
+  elif pgrep -x Baleen >/dev/null || pgrep -x baleen-agent >/dev/null; then
+    echo "Close Baleen and wait for any CLI scans or background monitoring to finish before updating." >&2
     exit 2
   fi
 }
 if [[ "$MODE" != build ]]; then
-  DEST="/Applications/Strata.app"
+  DEST="/Applications/Baleen.app"
   if [[ "$MODE" == install && ( -e "$DEST" || -L "$DEST" || -e "$CLI" || -L "$CLI" ) ]]; then
-    echo "Strata or strata already exists. Use --update for a local installation." >&2
+    echo "Baleen or baleen already exists. Use --update for a local installation." >&2
     exit 2
   fi
-  if [[ "$MODE" == update ]]; then checkStrataUpdate; fi
+  if [[ "$MODE" == update ]]; then checkBaleenUpdate; fi
 fi
 mkdir -p "$ROOT/.build"
 # The replacement lives on the destination volume so RENAME_SWAP also works for external source checkouts.
-STAGE="$(mktemp -d "$(dirname "$DEST")/.strata-build.XXXXXXXX")"
+STAGE="$(mktemp -d "$(dirname "$DEST")/.baleen-build.XXXXXXXX")"
 trap 'rm -rf -- "$STAGE"' EXIT
-APP="$STAGE/Strata.app"
+APP="$STAGE/Baleen.app"
 MACOS="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 mkdir -p "$MACOS" "$RES/UI"
@@ -98,8 +97,8 @@ fi
 bun run check
 bun run build
 if (( FAST )); then
-  cargo build --profile dev-release -j "${STRATA_JOBS:-2}" -p strata-app -p strata-cli -p strata-agent
-  for tool in Strata strata-cli strata-agent; do
+  cargo build --profile dev-release -j "${BALEEN_JOBS:-2}" -p baleen-app -p baleen-cli -p baleen-agent
+  for tool in Baleen baleen-cli baleen-agent; do
     install -m 755 "target/dev-release/$tool" "$MACOS/$tool"
   done
 else
@@ -116,57 +115,57 @@ else
         aarch64-apple-darwin) arch=arm64 ;;
         x86_64-apple-darwin) arch=x86_64 ;;
       esac
-      cargo build --release --target "$target" -j "${STRATA_JOBS:-2}" -p strata-app -p strata-cli -p strata-agent
-      for tool in Strata strata-cli strata-agent; do
+      cargo build --release --target "$target" -j "${BALEEN_JOBS:-2}" -p baleen-app -p baleen-cli -p baleen-agent
+      for tool in Baleen baleen-cli baleen-agent; do
         install -m 755 "target/$target/release/$tool" "$STAGE/$tool-$arch"
       done
     done
-    for tool in Strata strata-cli strata-agent; do
+    for tool in Baleen baleen-cli baleen-agent; do
       lipo -create "$STAGE/$tool-arm64" "$STAGE/$tool-x86_64" -output "$MACOS/$tool"
       lipo "$MACOS/$tool" -verify_arch arm64 x86_64
     done
   else
-    cargo build --release -j "${STRATA_JOBS:-2}" -p strata-app -p strata-cli -p strata-agent
-    for tool in Strata strata-cli strata-agent; do
+    cargo build --release -j "${BALEEN_JOBS:-2}" -p baleen-app -p baleen-cli -p baleen-agent
+    for tool in Baleen baleen-cli baleen-agent; do
       install -m 755 "target/release/$tool" "$MACOS/$tool"
     done
   fi
 fi
 cp Resources/Info.plist "$APP/Contents/"
-function setStrataPlistString() {
+function setBaleenPlistString() {
   local key="$1" value="$2" plist="$3"
   if ! plutil -replace "$key" -string "$value" "$plist" 2>/dev/null; then
     plutil -insert "$key" -string "$value" "$plist"
   fi
 }
-if [[ -n "${STRATA_UPDATE_FEED_URL:-}" ]]; then
-  setStrataPlistString StrataUpdateFeedURL "$STRATA_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
+if [[ -n "${BALEEN_UPDATE_FEED_URL:-}" ]]; then
+  setBaleenPlistString BaleenUpdateFeedURL "$BALEEN_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
 fi
-if [[ -n "${STRATA_UPDATE_PUBKEY:-}" ]]; then
-  setStrataPlistString StrataUpdatePublicKey "$STRATA_UPDATE_PUBKEY" "$APP/Contents/Info.plist"
+if [[ -n "${BALEEN_UPDATE_PUBKEY:-}" ]]; then
+  setBaleenPlistString BaleenUpdatePublicKey "$BALEEN_UPDATE_PUBKEY" "$APP/Contents/Info.plist"
 fi
 plutil -lint "$APP/Contents/Info.plist"
 cp dist/index.html dist/main.js dist/app.css "$RES/UI/"
 cp node_modules/lucide/LICENSE "$RES/Lucide-LICENSE.txt"
 cp Resources/AppIcon.icns "$RES/AppIcon.icns"
 cp -R Resources/*.lproj "$RES/"
-codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Strata.cli "$MACOS/strata-cli"
-codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Strata.agent "$MACOS/strata-agent"
-codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Strata "$APP"
+codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Baleen.cli "$MACOS/baleen-cli"
+codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Baleen.agent "$MACOS/baleen-agent"
+codesign "${SIGN_ARGS[@]}" --identifier jp.co.ai-zen.Baleen "$APP"
 codesign --verify --strict --deep "$APP"
-"$MACOS/Strata" --self-test
-"$MACOS/strata-agent" --self-test
+"$MACOS/Baleen" --self-test
+"$MACOS/baleen-agent" --self-test
 if [[ "$MODE" == install ]]; then
-  "$MACOS/strata-cli" install-data
+  "$MACOS/baleen-cli" install-data
   mkdir -p "$(dirname "$CLI")"
   mv -n "$APP" "$DEST"
   [[ ! -e "$APP" ]]
-  ln -s "$DEST/Contents/MacOS/strata-cli" "$CLI"
+  ln -s "$DEST/Contents/MacOS/baleen-cli" "$CLI"
 elif [[ "$MODE" == update ]]; then
-  checkStrataUpdate
-  "$MACOS/strata-cli" install-data
+  checkBaleenUpdate
+  "$MACOS/baleen-cli" install-data
   # On a failed verification swap the old application back before leaving the staging directory.
-  function exchangeStrataApps() {
+  function exchangeBaleenApps() {
     /usr/bin/python3 - "$APP" "$DEST" <<'PY'
 import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
@@ -175,19 +174,19 @@ renamex.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
 renamex.restype = ctypes.c_int
 if renamex(sys.argv[1].encode(), sys.argv[2].encode(), 0x2) != 0:
     err = ctypes.get_errno()
-    print(f"Strata update: {os.strerror(err)}", file=sys.stderr)
+    print(f"Baleen update: {os.strerror(err)}", file=sys.stderr)
     sys.exit(1)
 PY
   }
   ditto -c -k --keepParent "$DEST" "$STAGE/previous.zip"
-  mv "$STAGE/previous.zip" "$ROOT/.build/Strata-previous.zip"
-  exchangeStrataApps
-  if ! codesign --verify --strict --deep "$DEST" || ! "$DEST/Contents/MacOS/Strata" --self-test; then
-    exchangeStrataApps
+  mv "$STAGE/previous.zip" "$ROOT/.build/Baleen-previous.zip"
+  exchangeBaleenApps
+  if ! codesign --verify --strict --deep "$DEST" || ! "$DEST/Contents/MacOS/Baleen" --self-test; then
+    exchangeBaleenApps
     exit 3
   fi
 elif [[ -e "$DEST" || -L "$DEST" ]]; then
-  if ! verifyStrataDestination; then echo "Unexpected build directory at $DEST" >&2; exit 3; fi
+  if ! verifyBaleenDestination; then echo "Unexpected build directory at $DEST" >&2; exit 3; fi
   mv "$DEST" "$STAGE/previous.app"
   mv "$APP" "$DEST" || { mv "$STAGE/previous.app" "$DEST"; exit 1; }
 else

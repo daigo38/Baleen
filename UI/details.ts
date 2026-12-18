@@ -850,8 +850,8 @@ export function consultSheet(a: Advice, s: Snapshot): Sheet {
 }
 export function exportSheet(countItems: number, metric: Metric, axes?: [string, string], plan?: Metric): Sheet {
   const command = plan
-    ? "strata report --plan " + plan
-    : (metric === "storage" ? "strata report" : "strata live") + (axes ? " --group-by " + axes.join(",") : "");
+    ? "baleen report --plan " + plan
+    : (metric === "storage" ? "baleen report" : "baleen live") + (axes ? " --group-by " + axes.join(",") : "");
   const formats = [
     ["text", t("export.textTitle"), t("export.textDetail")],
     ["json", t("export.jsonTitle"), t("export.jsonDetail")],

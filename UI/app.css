@@ -395,6 +395,7 @@ nav,
 }
 .nav-link,
 .pin {
+  position: relative;
   height: 39px;
   border-radius: 9px;
   justify-content: flex-start;
@@ -431,6 +432,20 @@ nav,
   text-align: center;
   color: var(--blue);
   background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+.nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: auto;
+  background: var(--blue);
+  flex: none;
+}
+body.collapsed .nav-dot {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  margin: 0;
 }
 .favorites {
   display: flex;

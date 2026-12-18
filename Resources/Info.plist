@@ -4,10 +4,10 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>ja</string>
     <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>ja</string></array>
-    <key>CFBundleName</key><string>Strata</string>
-    <key>CFBundleDisplayName</key><string>Strata</string>
-    <key>CFBundleExecutable</key><string>Strata</string>
-    <key>CFBundleIdentifier</key><string>jp.co.ai-zen.Strata</string>
+    <key>CFBundleName</key><string>Baleen</string>
+    <key>CFBundleDisplayName</key><string>Baleen</string>
+    <key>CFBundleExecutable</key><string>Baleen</string>
+    <key>CFBundleIdentifier</key><string>jp.co.ai-zen.Baleen</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>1.2.2</string>
@@ -28,11 +28,11 @@
     <string>選択したデスクトップの容量と最終アクセス日時を集計します。</string>
     <key>CFBundleURLTypes</key>
     <array><dict>
-        <key>CFBundleURLName</key><string>jp.co.ai-zen.Strata.review</string>
+        <key>CFBundleURLName</key><string>jp.co.ai-zen.Baleen.review</string>
         <key>CFBundleTypeRole</key><string>Viewer</string>
-        <key>CFBundleURLSchemes</key><array><string>strata-local</string></array>
+        <key>CFBundleURLSchemes</key><array><string>baleen-local</string></array>
     </dict></array>
-    <key>StrataUpdateFeedURL</key><string></string>
-    <key>StrataUpdatePublicKey</key><string></string>
+    <key>BaleenUpdateFeedURL</key><string>https://github.com/daigo38/Baleen/releases/latest/download/latest.json</string>
+    <key>BaleenUpdatePublicKey</key><string>pSmYIttw0ZU5MLHVkW9dFmOg5OpT0OHOeAtHCGbThMM=</string>
 </dict>
 </plist>

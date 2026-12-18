@@ -1,5 +1,5 @@
 {
-  "name": "strata-ui",
+  "name": "baleen-ui",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "dev": "scripts/dev.sh",
     "dev:ui": "bun scripts/watch-ui.ts",
     "update:local": "scripts/package.sh --update --fast --restart",
+    "release": "secret-run --env-file .env.release -- scripts/release.sh",
     "release:dry-run": "scripts/release.sh --ad-hoc"
   },
   "devDependencies": {

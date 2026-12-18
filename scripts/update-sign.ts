@@ -9,7 +9,7 @@ import {
 } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-const DOMAIN = "strata-update-v1";
+const DOMAIN = "baleen-update-v1";
 // Ed25519 PKCS#8 DER prefix: ends with the raw 32-byte seed.
 const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 // Ed25519 SPKI DER prefix: ends with the raw 32-byte public key.
@@ -75,9 +75,9 @@ function parseOptions(args: string[]): Record<string, string> {
 function readPrivateKeyRaw(options: Record<string, string>): string {
   const keyFile = options["key-file"];
   if (keyFile) return readFileSync(keyFile, "utf8").trim();
-  const envKey = process.env.STRATA_UPDATE_PRIVATE_KEY;
+  const envKey = process.env.BALEEN_UPDATE_PRIVATE_KEY;
   if (envKey) return envKey.trim();
-  throw new Error("Set STRATA_UPDATE_PRIVATE_KEY or pass --key-file <path>");
+  throw new Error("Set BALEEN_UPDATE_PRIVATE_KEY or pass --key-file <path>");
 }
 
 function requireOption(options: Record<string, string>, name: string): string {
@@ -92,10 +92,10 @@ function keygen(): void {
   const spki = publicKey.export({ type: "spki", format: "der" }) as Buffer;
   const seed = pkcs8.subarray(pkcs8.length - 32);
   const rawPublic = spki.subarray(spki.length - 32);
-  console.log(`STRATA_UPDATE_PUBKEY=${rawPublic.toString("base64")}`);
-  console.log(`STRATA_UPDATE_PRIVATE_KEY=${seed.toString("base64")}`);
+  console.log(`BALEEN_UPDATE_PUBKEY=${rawPublic.toString("base64")}`);
+  console.log(`BALEEN_UPDATE_PRIVATE_KEY=${seed.toString("base64")}`);
   console.error(
-    "Store STRATA_UPDATE_PRIVATE_KEY in GCP Secret Manager and never commit it to the repository.",
+    "Store BALEEN_UPDATE_PRIVATE_KEY in GCP Secret Manager and never commit it to the repository.",
   );
 }
 
@@ -104,7 +104,7 @@ function sign(options: Record<string, string>): void {
   const sha256 = requireOption(options, "sha256");
   const url = requireOption(options, "url");
   const message = buildMessage(version, sha256, url);
-  const seed = parseBase64Key(readPrivateKeyRaw(options), "STRATA_UPDATE_PRIVATE_KEY");
+  const seed = parseBase64Key(readPrivateKeyRaw(options), "BALEEN_UPDATE_PRIVATE_KEY");
   const signature = edSign(null, message, privateKeyFromSeed(seed));
   console.log(signature.toString("base64"));
 }
@@ -135,7 +135,7 @@ function verify(options: Record<string, string>): void {
 }
 
 function pubkey(options: Record<string, string>): void {
-  const seed = parseBase64Key(readPrivateKeyRaw(options), "STRATA_UPDATE_PRIVATE_KEY");
+  const seed = parseBase64Key(readPrivateKeyRaw(options), "BALEEN_UPDATE_PRIVATE_KEY");
   const spki = createPublicKey(privateKeyFromSeed(seed)).export({
     type: "spki",
     format: "der",
