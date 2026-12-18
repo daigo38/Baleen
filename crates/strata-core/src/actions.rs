@@ -1,4 +1,5 @@
 use crate::catalog::Catalog;
+use crate::i18n;
 use crate::live::{RuntimeRow, SystemProbe};
 use crate::local::{epoch, home, leaf, parent, safe_path, subpath, LocalStore};
 use crate::storage::{
@@ -144,7 +145,7 @@ fn simulator_runtime_label(key: &str) -> String {
 
 pub fn parse_simctl_devices(json_str: &str) -> Result<Vec<SimulatorDevice>, Failure> {
     let value: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|_| Failure::new("シミュレータ一覧を読み取れませんでした。"))?;
+        .map_err(|_| Failure::new(i18n::pick("Could not read the simulator list.", "无法读取模拟器列表。", "シミュレータ一覧を読み取れませんでした。")))?;
     let Some(devices) = value.get("devices").and_then(|entry| entry.as_object()) else {
         return Ok(Vec::new());
     };
@@ -243,7 +244,7 @@ fn run_simctl(args: &[&str]) -> Result<String, Failure> {
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| Failure::new(format!("xcrun を実行できませんでした: {error}")))?;
+        .map_err(|error| Failure::new(i18n::pick(format!("Could not run xcrun: {error}"), format!("无法执行 xcrun：{error}"), format!("xcrun を実行できませんでした: {error}"))))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -254,11 +255,21 @@ fn run_simctl(args: &[&str]) -> Result<String, Failure> {
         stderr
     };
     if detail.is_empty() {
-        Err(Failure::new("xcrun simctl が失敗しました。"))
+        Err(Failure::new(i18n::pick("xcrun simctl failed.", "xcrun simctl 执行失败。", "xcrun simctl が失敗しました。")))
     } else {
-        Err(Failure::new(format!(
-            "xcrun simctl が失敗しました: {}",
-            truncate_command_summary(&detail, 300)
+        Err(Failure::new(i18n::pick(
+            format!(
+                "xcrun simctl failed: {}",
+                truncate_command_summary(&detail, 300)
+            ),
+            format!(
+                "xcrun simctl 执行失败：{}",
+                truncate_command_summary(&detail, 300)
+            ),
+            format!(
+                "xcrun simctl が失敗しました: {}",
+                truncate_command_summary(&detail, 300)
+            ),
         )))
     }
 }
@@ -270,12 +281,12 @@ pub fn erase_simulator(
     booted: bool,
 ) -> Result<Activity, Failure> {
     if !valid_simulator_udid(udid) {
-        return Err(Failure::new("シミュレータの識別子を確認できません。"));
+        return Err(Failure::new(i18n::pick("Could not verify the simulator identifier.", "无法确认模拟器的标识符。", "シミュレータの識別子を確認できません。")));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (name, bytes, booted);
-        return Err(Failure::new("この操作は macOS でのみ利用できます。"));
+        return Err(Failure::new(i18n::pick("This operation is only available on macOS.", "此操作仅在 macOS 上可用。", "この操作は macOS でのみ利用できます。")));
     }
     #[cfg(target_os = "macos")]
     {
@@ -286,7 +297,7 @@ pub fn erase_simulator(
         Ok(Activity::new(
             "sim-erase",
             &format!("Simulator · {name}"),
-            "シミュレータのアプリとデータを初期化しました。",
+            i18n::pick("Reset the simulator's apps and data.", "已重置模拟器的应用和数据。", "シミュレータのアプリとデータを初期化しました。"),
             Some(bytes),
             None,
             false,
@@ -302,12 +313,12 @@ pub fn delete_simulator(
     booted: bool,
 ) -> Result<Activity, Failure> {
     if !valid_simulator_udid(udid) {
-        return Err(Failure::new("シミュレータの識別子を確認できません。"));
+        return Err(Failure::new(i18n::pick("Could not verify the simulator identifier.", "无法确认模拟器的标识符。", "シミュレータの識別子を確認できません。")));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (name, bytes, booted);
-        return Err(Failure::new("この操作は macOS でのみ利用できます。"));
+        return Err(Failure::new(i18n::pick("This operation is only available on macOS.", "此操作仅在 macOS 上可用。", "この操作は macOS でのみ利用できます。")));
     }
     #[cfg(target_os = "macos")]
     {
@@ -318,7 +329,7 @@ pub fn delete_simulator(
         Ok(Activity::new(
             "sim-delete",
             &format!("Simulator · {name}"),
-            "シミュレータデバイスを削除しました。",
+            i18n::pick("Deleted the simulator device.", "已删除模拟器设备。", "シミュレータデバイスを削除しました。"),
             Some(bytes),
             None,
             false,
@@ -676,13 +687,13 @@ impl CleanupService {
     fn unchanged(&self, item: &StorageItem) -> Option<String> {
         let path = &item.path;
         if item.identity != FileIdentity::from_path(path) || !safe_path(path) {
-            return Some("場所または所有者が変わりました。再スキャンしてください。".to_string());
+            return Some(i18n::pick("The location or owner changed. Scan again.", "位置或所有者已改变，请重新扫描。", "場所または所有者が変わりました。再スキャンしてください。").to_string());
         }
         if !self.matches_cleanup_policy(item) && !self.matches_manual_trash_policy(item) {
-            return Some("再生成できることを確認できないため、保護しています。".to_string());
+            return Some(i18n::pick("Protected because regenerability could not be verified.", "无法确认可以重新生成，因此已保护。", "再生成できることを確認できないため、保護しています。").to_string());
         }
         if self.tracked(path) {
-            return Some("Git の管理対象が含まれるか、管理状態を確認できません。".to_string());
+            return Some(i18n::pick("This contains Git-tracked files, or the Git state could not be checked.", "包含 Git 管理的文件，或无法确认管理状态。", "Git の管理対象が含まれるか、管理状態を確認できません。").to_string());
         }
         let mut walk = Walk::new(epoch());
         walk.walk(path, 0, false, &mut ignore_walk);
@@ -693,10 +704,10 @@ impl CleanupService {
             || format!("{:x}", stats.digest) != item.stamp
             || FileIdentity::from_path(path) != item.identity
         {
-            return Some("スキャン後に内容が変わりました。再スキャンしてください。".to_string());
+            return Some(i18n::pick("The contents changed after the scan. Scan again.", "扫描后内容已改变，请重新扫描。", "スキャン後に内容が変わりました。再スキャンしてください。").to_string());
         }
         if stats.accessed > item.accessed.unwrap_or(0) {
-            return Some("スキャン後に参照されました。再スキャンしてください。".to_string());
+            return Some(i18n::pick("It was accessed after the scan. Scan again.", "扫描后被访问过，请重新扫描。", "スキャン後に参照されました。再スキャンしてください。").to_string());
         }
         None
     }
@@ -710,17 +721,17 @@ impl CleanupService {
                 continue;
             }
             let reason = if busy.contains(&item.id) {
-                Some("使用中のファイルがあります。関連する作業を終了してください。".to_string())
+                Some(i18n::pick("Files are in use. Finish the related work first.", "有文件正在使用中，请结束相关作业。", "使用中のファイルがあります。関連する作業を終了してください。").to_string())
             } else {
                 self.unchanged(item)
             };
             let warning = match item.cleanup {
                 Some(cleanup) => cleanup.effect().to_string(),
                 None if reason.is_none() => {
-                    "再生成されないデータです。必要な項目が含まれていないか確認してください。"
+                    i18n::pick("This data will not be regenerated. Check that no needed items are included.", "这是不会重新生成的数据，请确认其中没有需要的项目。", "再生成されないデータです。必要な項目が含まれていないか確認してください。")
                         .to_string()
                 }
-                None => "保護対象です。".to_string(),
+                None => i18n::pick("This item is protected.", "这是受保护的项目。", "保護対象です。").to_string(),
             };
             lines.push(ReviewLine {
                 item: item.clone(),
@@ -759,24 +770,24 @@ impl CleanupService {
                 .lines
                 .first()
                 .and_then(|line| line.block.clone())
-                .unwrap_or_else(|| "対象を確認できません。".to_string());
+                .unwrap_or_else(|| i18n::pick("Could not verify the target.", "无法确认目标。", "対象を確認できません。").to_string());
             return Err(Failure::new(message));
         }
         let Some(before) = item.identity else {
-            return Err(Failure::new("移動前にフォルダが変わりました。"));
+            return Err(Failure::new(i18n::pick("The folder changed before moving.", "移动前文件夹已改变。", "移動前にフォルダが変わりました。")));
         };
         let Some(container) = FileIdentity::from_path(&parent(&item.path)) else {
-            return Err(Failure::new("移動前にフォルダが変わりました。"));
+            return Err(Failure::new(i18n::pick("The folder changed before moving.", "移动前文件夹已改变。", "移動前にフォルダが変わりました。")));
         };
         if !container.is_dir || FileIdentity::from_path(&item.path) != Some(before) {
-            return Err(Failure::new("移動前にフォルダが変わりました。"));
+            return Err(Failure::new(i18n::pick("The folder changed before moving.", "移动前文件夹已改变。", "移動前にフォルダが変わりました。")));
         }
         let destination = self.recycler.send(&item.path)?;
         if FileIdentity::from_path(&item.path).is_some()
             || FileIdentity::from_path(&destination) != Some(before)
         {
             return Err(Failure::new(
-                "移動後の場所を検証できません。Finder のゴミ箱を確認してください。",
+                i18n::pick("Could not verify the destination after moving. Check the Trash in Finder.", "无法验证移动后的位置。请在访达中确认废纸篓。", "移動後の場所を検証できません。Finder のゴミ箱を確認してください。"),
             ));
         }
         let record = TrashRecord {
@@ -790,7 +801,7 @@ impl CleanupService {
         let event = Activity::new(
             "trash",
             &format!("{} · {}", item.owner, item.name),
-            "ゴミ箱に移動しました。",
+            i18n::pick("Moved to the Trash.", "已移到废纸篓。", "ゴミ箱に移動しました。"),
             Some(item.bytes),
             Some(record),
             false,
@@ -800,10 +811,10 @@ impl CleanupService {
             if journal(&event).is_err() {
                 return match self.restore(&event) {
                     Ok(_) => Err(Failure::new(
-                        "復元に必要な履歴を保存できなかったため、元の場所に戻しました。",
+                        i18n::pick("Could not save the history needed for restore, so the item was returned to its original location.", "无法保存恢复所需的历史记录，已放回原位置。", "復元に必要な履歴を保存できなかったため、元の場所に戻しました。"),
                     )),
                     Err(_) => Err(Failure::new(
-                        "移動先を保存できず、元の場所にも戻せません。Finder のゴミ箱を確認してください。",
+                        i18n::pick("Could not save the destination or return the item. Check the Trash in Finder.", "无法保存移动位置，也无法放回原位置。请在访达中确认废纸篓。", "移動先を保存できず、元の場所にも戻せません。Finder のゴミ箱を確認してください。"),
                     )),
                 };
             }
@@ -820,24 +831,24 @@ impl CleanupService {
                 .lines
                 .first()
                 .and_then(|line| line.block.clone())
-                .unwrap_or_else(|| "対象を確認できません。".to_string());
+                .unwrap_or_else(|| i18n::pick("Could not verify the target.", "无法确认目标。", "対象を確認できません。").to_string());
             return Err(Failure::new(message));
         }
         if item.cleanup.is_none()
             || LocalStore::protects(&item.path)
             || !self.matches_cleanup_policy(item)
         {
-            return Err(Failure::new("保護対象のため削除できません。"));
+            return Err(Failure::new(i18n::pick("Cannot delete a protected item.", "受保护的项目无法删除。", "保護対象のため削除できません。")));
         }
         let Some(before) = item.identity else {
-            return Err(Failure::new("削除前にフォルダが変わりました。"));
+            return Err(Failure::new(i18n::pick("The folder changed before deleting.", "删除前文件夹已改变。", "削除前にフォルダが変わりました。")));
         };
         if before.is_link
             || item.path.is_empty()
             || !safe_path(&item.path)
             || FileIdentity::from_path(&item.path) != Some(before)
         {
-            return Err(Failure::new("削除前にフォルダが変わりました。"));
+            return Err(Failure::new(i18n::pick("The folder changed before deleting.", "删除前文件夹已改变。", "削除前にフォルダが変わりました。")));
         }
         let result = if before.is_dir {
             std::fs::remove_dir_all(&item.path)
@@ -848,12 +859,12 @@ impl CleanupService {
             return Err(Failure::new(error.to_string()));
         }
         if FileIdentity::from_path(&item.path).is_some() {
-            return Err(Failure::new("削除結果を確認できませんでした。"));
+            return Err(Failure::new(i18n::pick("Could not verify the deletion.", "无法确认删除结果。", "削除結果を確認できませんでした。")));
         }
         let mut event = Activity::new(
             "delete",
             &format!("{} · {}", item.owner, item.name),
-            "完全に削除しました。",
+            i18n::pick("Permanently deleted.", "已永久删除。", "完全に削除しました。"),
             Some(item.bytes),
             None,
             false,
@@ -867,7 +878,7 @@ impl CleanupService {
     pub fn purge_confirmed(&self, event: &Activity) -> Result<Activity, Failure> {
         let Some(record) = event.record.as_ref() else {
             return Err(Failure::new(
-                "移動した項目を特定できません。削除は行いませんでした。",
+                i18n::pick("Could not identify the moved item. Nothing was deleted.", "无法确定已移动的项目，未执行删除。", "移動した項目を特定できません。削除は行いませんでした。"),
             ));
         };
         if event.action != "trash"
@@ -881,18 +892,18 @@ impl CleanupService {
             || !safe_path(&record.destination)
         {
             return Err(Failure::new(
-                "移動した項目を特定できません。削除は行いませんでした。",
+                i18n::pick("Could not identify the moved item. Nothing was deleted.", "无法确定已移动的项目，未执行删除。", "移動した項目を特定できません。削除は行いませんでした。"),
             ));
         }
         let trash = trash_dir().ok();
         let Some(trash) = trash else {
             return Err(Failure::new(
-                "このユーザーのゴミ箱直下にあることを確認できません。",
+                i18n::pick("Could not verify that the item is directly in this user's Trash.", "无法确认该项目位于此用户的废纸篓顶层。", "このユーザーのゴミ箱直下にあることを確認できません。"),
             ));
         };
         let Some(expected) = FileIdentity::from_path(&trash.to_string_lossy()) else {
             return Err(Failure::new(
-                "このユーザーのゴミ箱直下にあることを確認できません。",
+                i18n::pick("Could not verify that the item is directly in this user's Trash.", "无法确认该项目位于此用户的废纸篓顶层。", "このユーザーのゴミ箱直下にあることを確認できません。"),
             ));
         };
         if !expected.is_dir
@@ -901,17 +912,17 @@ impl CleanupService {
             || FileIdentity::from_path(&parent(&record.destination)) != Some(expected)
         {
             return Err(Failure::new(
-                "このユーザーのゴミ箱直下にあることを確認できません。",
+                i18n::pick("Could not verify that the item is directly in this user's Trash.", "无法确认该项目位于此用户的废纸篓顶层。", "このユーザーのゴミ箱直下にあることを確認できません。"),
             ));
         }
         let Some(open_paths) = process_open_paths() else {
-            return Err(Failure::new("項目が使用中か、確認できません。"));
+            return Err(Failure::new(i18n::pick("The item may be in use, or its state could not be checked.", "无法确认项目是否正在使用。", "項目が使用中か、確認できません。")));
         };
         if open_paths
             .iter()
             .any(|path| subpath(path, &record.destination))
         {
-            return Err(Failure::new("項目が使用中か、確認できません。"));
+            return Err(Failure::new(i18n::pick("The item may be in use, or its state could not be checked.", "无法确认项目是否正在使用。", "項目が使用中か、確認できません。")));
         }
         let mut walk = Walk::new(epoch());
         walk.walk(&record.destination, 0, false, &mut ignore_walk);
@@ -923,19 +934,19 @@ impl CleanupService {
             || FileIdentity::from_path(&record.destination) != Some(record.identity)
         {
             return Err(Failure::new(
-                "ゴミ箱への移動後に内容が変わりました。削除は行いませんでした。",
+                i18n::pick("The contents changed after moving to the Trash. Nothing was deleted.", "移到废纸篓后内容已改变，未执行删除。", "ゴミ箱への移動後に内容が変わりました。削除は行いませんでした。"),
             ));
         }
         if let Err(error) = std::fs::remove_dir_all(&record.destination) {
             return Err(Failure::new(error.to_string()));
         }
         if FileIdentity::from_path(&record.destination).is_some() {
-            return Err(Failure::new("削除結果を確認できませんでした。"));
+            return Err(Failure::new(i18n::pick("Could not verify the deletion.", "无法确认删除结果。", "削除結果を確認できませんでした。")));
         }
         Ok(Activity::new(
             "purge",
             &event.target,
-            "選択した1件をゴミ箱から削除しました。",
+            i18n::pick("Deleted the selected item from the Trash.", "已从废纸篓删除选中的 1 项。", "選択した1件をゴミ箱から削除しました。"),
             event.bytes,
             None,
             false,
@@ -945,16 +956,16 @@ impl CleanupService {
 
     pub fn restore(&self, event: &Activity) -> Result<Activity, Failure> {
         let Some(record) = event.record.as_ref() else {
-            return Err(Failure::new("復元対象がありません。"));
+            return Err(Failure::new(i18n::pick("Nothing to restore.", "没有可恢复的对象。", "復元対象がありません。")));
         };
         if event.action != "trash" || event.restored || event.purged {
-            return Err(Failure::new("復元対象がありません。"));
+            return Err(Failure::new(i18n::pick("Nothing to restore.", "没有可恢复的对象。", "復元対象がありません。")));
         }
         if FileIdentity::from_path(&record.destination) != Some(record.identity)
             || !safe_path(&record.destination)
         {
             return Err(Failure::new(
-                "ゴミ箱に同じ項目が見つかりません。移動済みか、ゴミ箱が空になっています。",
+                i18n::pick("The item was not found in the Trash. It may have been moved or the Trash is empty.", "废纸篓中找不到该项目。它可能已被移动，或废纸篓已清空。", "ゴミ箱に同じ項目が見つかりません。移動済みか、ゴミ箱が空になっています。"),
             ));
         }
         let source_parent = parent(&record.source);
@@ -962,25 +973,25 @@ impl CleanupService {
             || !safe_path(&source_parent)
         {
             return Err(Failure::new(
-                "元の親フォルダが変わったため、復元を中止しました。",
+                i18n::pick("Restore was canceled because the original parent folder changed.", "原父文件夹已改变，已中止恢复。", "元の親フォルダが変わったため、復元を中止しました。"),
             ));
         }
         if FileIdentity::from_path(&record.source).is_some() {
             return Err(Failure::new(
-                "元の場所に同名の項目があります。上書きはしません。",
+                i18n::pick("An item with the same name already exists at the original location. It will not be overwritten.", "原位置已有同名项目，不会覆盖。", "元の場所に同名の項目があります。上書きはしません。"),
             ));
         }
         if restore_no_overwrite(&record.destination, &record.source).is_err()
             || FileIdentity::from_path(&record.source) != Some(record.identity)
         {
             return Err(Failure::new(
-                "元の場所に戻せませんでした。Finder のゴミ箱を確認してください。",
+                i18n::pick("Could not return the item to its original location. Check the Trash in Finder.", "无法放回原位置。请在访达中确认废纸篓。", "元の場所に戻せませんでした。Finder のゴミ箱を確認してください。"),
             ));
         }
         Ok(Activity::new(
             "restore",
             &event.target,
-            "元の場所へ戻しました。",
+            i18n::pick("Restored to the original location.", "已放回原位置。", "元の場所へ戻しました。"),
             event.bytes,
             None,
             false,
@@ -1014,7 +1025,7 @@ impl TrashAction {
         let mut outcome = TrashOutcome::default();
         for item in items {
             let result = if item.cleanup.is_none() {
-                Err(Failure::new("保護対象のため移動できません。"))
+                Err(Failure::new(i18n::pick("Cannot move a protected item.", "受保护的项目无法移动。", "保護対象のため移動できません。")))
             } else {
                 cleaner.send_with_journal(item, |event| append(event))
             };
@@ -1133,14 +1144,14 @@ pub fn evict_cloud_path(path: &str) -> Result<(), Failure> {
     #[cfg(target_os = "macos")]
     {
         if !safe_path(path) || !supports_cloud_evict(path) {
-            return Err(Failure::new("この場所ではローカル複製を自動解放できません。"));
+            return Err(Failure::new(i18n::pick("Local copies cannot be automatically evicted here.", "无法在此位置自动释放本地副本。", "この場所ではローカル複製を自動解放できません。")));
         }
         let output = Command::new("/usr/bin/brctl")
             .arg("evict")
             .arg(path)
             .stdin(Stdio::null())
             .output()
-            .map_err(|error| Failure::new(format!("brctl を実行できませんでした: {error}")))?;
+            .map_err(|error| Failure::new(i18n::pick(format!("Could not run brctl: {error}"), format!("无法执行 brctl：{error}"), format!("brctl を実行できませんでした: {error}"))))?;
         if output.status.success() {
             return Ok(());
         }
@@ -1148,11 +1159,21 @@ pub fn evict_cloud_path(path: &str) -> Result<(), Failure> {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let detail = if stderr.is_empty() { stdout } else { stderr };
         if detail.is_empty() {
-            Err(Failure::new("ローカル複製を解放できませんでした。"))
+            Err(Failure::new(i18n::pick("Could not release the local copy.", "无法释放本地副本。", "ローカル複製を解放できませんでした。")))
         } else {
-            Err(Failure::new(format!(
-                "ローカル複製を解放できませんでした: {}",
-                truncate_command_summary(&detail, 300)
+            Err(Failure::new(i18n::pick(
+                format!(
+                    "Could not release the local copy: {}",
+                    truncate_command_summary(&detail, 300)
+                ),
+                format!(
+                    "无法释放本地副本：{}",
+                    truncate_command_summary(&detail, 300)
+                ),
+                format!(
+                    "ローカル複製を解放できませんでした: {}",
+                    truncate_command_summary(&detail, 300)
+                ),
             )))
         }
     }
@@ -1160,7 +1181,7 @@ pub fn evict_cloud_path(path: &str) -> Result<(), Failure> {
     {
         let _ = path;
         Err(Failure::new(
-            "この環境ではローカル複製の自動解放に対応していません。",
+            i18n::pick("Automatic eviction of local copies is not supported in this environment.", "此环境不支持自动释放本地副本。", "この環境ではローカル複製の自動解放に対応していません。"),
         ))
     }
 }
@@ -1229,16 +1250,16 @@ fn move_to_external_storage(
     destination: &ExternalStorage,
 ) -> Result<(String, Option<bool>), Failure> {
     if !cleaner.matches_cleanup_policy(item) && !cleaner.matches_manual_trash_policy(item) {
-        return Err(Failure::new("保護対象のため退避できません。"));
+        return Err(Failure::new(i18n::pick("Cannot offload a protected item.", "受保护的项目无法迁移。", "保護対象のため退避できません。")));
     }
     if subpath(&destination.path, &item.path) {
         return Err(Failure::new(
-            "退避先の中に移動元があります。別の場所を選んでください。",
+            i18n::pick("The source is inside the destination. Choose another location.", "迁移目标中包含源位置，请选择其他位置。", "退避先の中に移動元があります。別の場所を選んでください。"),
         ));
     }
     let Some(before) = item.identity else {
         return Err(Failure::new(
-            "移動前に項目が変わりました。再スキャンしてください。",
+            i18n::pick("The item changed before moving. Scan again.", "移动前项目已改变，请重新扫描。", "移動前に項目が変わりました。再スキャンしてください。"),
         ));
     };
     if item.path.is_empty()
@@ -1246,7 +1267,7 @@ fn move_to_external_storage(
         || FileIdentity::from_path(&item.path) != Some(before)
     {
         return Err(Failure::new(
-            "移動前に項目が変わりました。再スキャンしてください。",
+            i18n::pick("The item changed before moving. Scan again.", "移动前项目已改变，请重新扫描。", "移動前に項目が変わりました。再スキャンしてください。"),
         ));
     }
     let root = if destination.path == "/" {
@@ -1265,11 +1286,11 @@ fn move_to_external_storage(
     }
     if subpath(&target, &item.path) {
         return Err(Failure::new(
-            "退避先の中に移動元があります。別の場所を選んでください。",
+            i18n::pick("The source is inside the destination. Choose another location.", "迁移目标中包含源位置，请选择其他位置。", "退避先の中に移動元があります。別の場所を選んでください。"),
         ));
     }
     std::fs::create_dir_all(&folder).map_err(|error| {
-        Failure::new(format!("退避先のフォルダを作成できませんでした: {error}"))
+        Failure::new(i18n::pick(format!("Could not create the destination folder: {error}"), format!("无法创建迁移目标文件夹：{error}"), format!("退避先のフォルダを作成できませんでした: {error}")))
     })?;
     match std::fs::rename(&item.path, &target) {
         Ok(()) => {}
@@ -1279,13 +1300,15 @@ fn move_to_external_storage(
                 std::path::Path::new(&target),
             ) {
                 remove_offload_target(&target);
-                return Err(Failure::new(format!(
-                    "ファイルをコピーできませんでした: {error}"
+                return Err(Failure::new(i18n::pick(
+                    format!("Could not copy the files: {error}"),
+                    format!("无法复制文件：{error}"),
+                    format!("ファイルをコピーできませんでした: {error}"),
                 )));
             }
             if std::fs::symlink_metadata(&target).is_err() {
                 remove_offload_target(&target);
-                return Err(Failure::new("退避後のファイルを確認できませんでした。"));
+                return Err(Failure::new(i18n::pick("Could not verify the offloaded files.", "无法确认迁移后的文件。", "退避後のファイルを確認できませんでした。")));
             }
             let removed = if before.is_dir {
                 std::fs::remove_dir_all(&item.path)
@@ -1293,14 +1316,16 @@ fn move_to_external_storage(
                 std::fs::remove_file(&item.path)
             };
             if let Err(error) = removed {
-                return Err(Failure::new(format!(
-                    "移動元を削除できませんでした: {error}"
+                return Err(Failure::new(i18n::pick(
+                    format!("Could not delete the source: {error}"),
+                    format!("无法删除源位置：{error}"),
+                    format!("移動元を削除できませんでした: {error}"),
                 )));
             }
         }
     }
     if FileIdentity::from_path(&item.path).is_some() {
-        return Err(Failure::new("移動元を削除できませんでした。"));
+        return Err(Failure::new(i18n::pick("Could not delete the source.", "无法删除源位置。", "移動元を削除できませんでした。")));
     }
     let symlink = if destination.symlink {
         #[cfg(unix)]
@@ -1378,7 +1403,7 @@ impl OffloadService {
             return self.fail_all(
                 items,
                 destination,
-                "退避先のフォルダを確認できません。場所とアクセス権を確認してください。"
+                i18n::pick("Could not verify the destination folder. Check the location and permissions.", "无法确认迁移目标文件夹。请检查位置和访问权限。", "退避先のフォルダを確認できません。場所とアクセス権を確認してください。")
                     .to_string(),
                 &mut append,
             );
@@ -1390,7 +1415,7 @@ impl OffloadService {
                     return self.fail_all(
                         items,
                         destination,
-                        "退避先の空き容量が不足しています。".to_string(),
+                        i18n::pick("The destination does not have enough free space.", "迁移目标的可用空间不足。", "退避先の空き容量が不足しています。").to_string(),
                         &mut append,
                     );
                 }
@@ -1407,31 +1432,61 @@ impl OffloadService {
                         if supports_cloud_evict(&target) {
                             if evict_cloud_path(&target).is_ok() {
                                 outcome.evicted += 1;
-                                format!(
-                                    "{} に退避し、ローカル複製を解放しました（{}）",
-                                    destination.name, target
+                                i18n::pick(
+                                    format!(
+                                        "Offloaded to {} and released the local copy ({})",
+                                        destination.name, target
+                                    ),
+                                    format!(
+                                        "已迁移到 {} 并释放本地副本（{}）",
+                                        destination.name, target
+                                    ),
+                                    format!(
+                                        "{} に退避し、ローカル複製を解放しました（{}）",
+                                        destination.name, target
+                                    ),
                                 )
                             } else {
                                 outcome.pending_sync += 1;
-                                format!(
-                                    "{} に移動しました。アップロード完了後に Finder で「ダウンロードを削除」すると内蔵 SSD の空きが増えます（{}）",
-                                    destination.name, target
+                                i18n::pick(
+                                    format!(
+                                        "Moved to {}. After upload finishes, choose Remove Download in Finder to free internal SSD space ({}).",
+                                        destination.name, target
+                                    ),
+                                    format!(
+                                        "已移动到 {}。上传完成后在访达中选择“移除下载项”可增加内置 SSD 可用空间（{}）。",
+                                        destination.name, target
+                                    ),
+                                    format!(
+                                        "{} に移動しました。アップロード完了後に Finder で「ダウンロードを削除」すると内蔵 SSD の空きが増えます（{}）",
+                                        destination.name, target
+                                    ),
                                 )
                             }
                         } else {
                             outcome.pending_sync += 1;
-                            format!(
-                                "{} に移動しました。同期アプリ側で「オンラインのみ」に設定すると内蔵 SSD の空きが増えます（{}）",
-                                destination.name, target
+                            i18n::pick(
+                                format!(
+                                    "Moved to {}. Set it to online-only in the sync app to free internal SSD space ({}).",
+                                    destination.name, target
+                                ),
+                                format!(
+                                    "已移动到 {}。在同步应用中设为“仅在线”可增加内置 SSD 可用空间（{}）。",
+                                    destination.name, target
+                                ),
+                                format!(
+                                    "{} に移動しました。同期アプリ側で「オンラインのみ」に設定すると内蔵 SSD の空きが増えます（{}）",
+                                    destination.name, target
+                                ),
                             )
                         }
                     } else {
-                        format!("{} に退避しました（{}）", destination.name, target)
+                        i18n::pick(format!("Offloaded to {} ({})", destination.name, target), format!("已迁移到 {}（{}）", destination.name, target), format!("{} に退避しました（{}）", destination.name, target))
                     };
                     match symlink {
-                        Some(true) => detail.push_str("（元の場所にシンボリックリンクを作成）"),
+                        Some(true) => detail.push_str(i18n::pick(" (created a symlink at the original location)", "（已在原位置创建符号链接）", "（元の場所にシンボリックリンクを作成）")),
                         Some(false) => detail.push_str(
-                            "（退避は完了しましたが、シンボリックリンクの作成に失敗しました）",
+                            i18n::pick(" (offload completed, but creating the symlink failed)", "（迁移已完成，但创建符号链接失败）", "（退避は完了しましたが、シンボリックリンクの作成に失敗しました）"),
                         ),
                         None => {}
                     }
@@ -1550,7 +1605,7 @@ pub fn run_automation_script(
     timeout_secs: u64,
 ) -> Result<String, Failure> {
     if script.trim().is_empty() {
-        return Err(Failure::new("実行するコードが空です。"));
+        return Err(Failure::new(i18n::pick("No code to run.", "要执行的代码为空。", "実行するコードが空です。")));
     }
     #[cfg(unix)]
     let mut temp: Option<TempScriptFile> = None;
@@ -1568,10 +1623,10 @@ pub fn run_automation_script(
             options.write(true).create_new(true).mode(0o700);
             let mut file = options
                 .open(&path)
-                .map_err(|error| Failure::new(format!("一時ファイルを作成できませんでした: {error}")))?;
+                .map_err(|error| Failure::new(i18n::pick(format!("Could not create a temporary file: {error}"), format!("无法创建临时文件：{error}"), format!("一時ファイルを作成できませんでした: {error}"))))?;
             let guard = TempScriptFile { path: path.clone() };
             file.write_all(trimmed.as_bytes())
-                .map_err(|error| Failure::new(format!("コードを書き込めませんでした: {error}")))?;
+                .map_err(|error| Failure::new(i18n::pick(format!("Could not write the code: {error}"), format!("无法写入代码：{error}"), format!("コードを書き込めませんでした: {error}"))))?;
             let _ = std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700));
             drop(file);
             temp = Some(guard);
@@ -1605,7 +1660,7 @@ pub fn run_automation_script(
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|error| Failure::new(format!("コードを開始できませんでした: {error}")))?;
+        .map_err(|error| Failure::new(i18n::pick(format!("Could not start the code: {error}"), format!("无法启动代码：{error}"), format!("コードを開始できませんでした: {error}"))))?;
     let stdout_reader = child.stdout.take().map(spawn_pipe_reader);
     let stderr_reader = child.stderr.take().map(spawn_pipe_reader);
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
@@ -1634,8 +1689,10 @@ pub fn run_automation_script(
                 let _ = child.kill();
                 let _ = child.wait();
                 drop(temp);
-                return Err(Failure::new(format!(
-                    "コードの終了を確認できませんでした: {error}"
+                return Err(Failure::new(i18n::pick(
+                    format!("Could not confirm the code exited: {error}"),
+                    format!("无法确认代码退出：{error}"),
+                    format!("コードの終了を確認できませんでした: {error}"),
                 )));
             }
         }
@@ -1654,10 +1711,10 @@ pub fn run_automation_script(
     let stderr = collect(stderr_reader);
     drop(temp);
     if timed_out {
-        return Err(Failure::new("コードの実行がタイムアウトしました。"));
+        return Err(Failure::new(i18n::pick("Code execution timed out.", "代码执行超时。", "コードの実行がタイムアウトしました。")));
     }
     let Some(status) = status else {
-        return Err(Failure::new("コードの実行を確認できませんでした。"));
+        return Err(Failure::new(i18n::pick("Could not confirm code execution.", "无法确认代码执行结果。", "コードの実行を確認できませんでした。")));
     };
     if status.success() {
         let summary = if !stdout.trim().is_empty() {
@@ -1670,7 +1727,7 @@ pub fn run_automation_script(
         let code = status
             .code()
             .map(|code| code.to_string())
-            .unwrap_or_else(|| "シグナル".to_string());
+            .unwrap_or_else(|| i18n::pick("signal", "信号", "シグナル").to_string());
         let detail = if !stderr.trim().is_empty() {
             stderr.trim()
         } else {
@@ -1678,12 +1735,16 @@ pub fn run_automation_script(
         };
         let detail = truncate_command_summary(detail, 300);
         if detail.is_empty() {
-            Err(Failure::new(format!(
-                "コードの実行に失敗しました（終了コード {code}）。"
+            Err(Failure::new(i18n::pick(
+                format!("Code execution failed (exit code {code})."),
+                format!("代码执行失败（退出码 {code}）。"),
+                format!("コードの実行に失敗しました（終了コード {code}）。"),
             )))
         } else {
-            Err(Failure::new(format!(
-                "コードの実行に失敗しました（終了コード {code}）: {detail}"
+            Err(Failure::new(i18n::pick(
+                format!("Code execution failed (exit code {code}): {detail}"),
+                format!("代码执行失败（退出码 {code}）：{detail}"),
+                format!("コードの実行に失敗しました（終了コード {code}）: {detail}"),
             )))
         }
     }
@@ -1703,17 +1764,17 @@ impl ProcessPolicy {
     pub fn lower(row: &RuntimeRow, seconds: i64, rule: Option<&str>) -> Result<Limit, Failure> {
         if !row.adjustable || !Self::valid(row.pid, row.start) {
             return Err(Failure::new(
-                "プロセスが終了したか、操作の対象外です。",
+                i18n::pick("The process exited or is not eligible for this action.", "进程已结束或不在操作范围内。", "プロセスが終了したか、操作の対象外です。"),
             ));
         }
         if background_state(row.pid) != 0 {
             return Err(Failure::new(
-                "すでに優先度が調整されているため、変更しませんでした。",
+                i18n::pick("Priority was already adjusted, so nothing was changed.", "优先级已被调整，因此未更改。", "すでに優先度が調整されているため、変更しませんでした。"),
             ));
         }
         if set_background_priority(row.pid, true).is_err() {
             return Err(Failure::new(
-                "macOS が優先度の変更を許可しませんでした。",
+                i18n::pick("macOS did not allow changing the priority.", "macOS 不允许更改优先级。", "macOS が優先度の変更を許可しませんでした。"),
             ));
         }
         let limit = Limit {
@@ -1732,7 +1793,7 @@ impl ProcessPolicy {
             if Self::valid(row.pid, row.start) {
                 let _ = set_background_priority(row.pid, false);
             }
-            return Err(Failure::new("優先度の変更を検証できませんでした。"));
+            return Err(Failure::new(i18n::pick("Could not verify the priority change.", "无法验证优先级更改。", "優先度の変更を検証できませんでした。")));
         }
         Ok(limit)
     }
@@ -1740,14 +1801,14 @@ impl ProcessPolicy {
     pub fn restore(limit: &Limit) -> Result<(), Failure> {
         // Exited processes need no reset. Never touch a new process reusing the same PID.
         if limit.pid <= 1 || limit.pid == std::process::id() as i32 {
-            return Err(Failure::new("対象を確認できません。"));
+            return Err(Failure::new(i18n::pick("Could not verify the target.", "无法确认目标。", "対象を確認できません。")));
         }
         let Some(process) = process_info(limit.pid) else {
             if !process_exists(limit.pid) {
                 return Ok(());
             }
             return Err(Failure::new(
-                "プロセスの状態が読めないため、優先度を確認できません。",
+                i18n::pick("Could not read the process state to check its priority.", "无法读取进程状态，不能确认优先级。", "プロセスの状態が読めないため、優先度を確認できません。"),
             ));
         };
         if process.start != limit.start || process.uid != current_uid() {
@@ -1762,7 +1823,7 @@ impl ProcessPolicy {
             || background_state(limit.pid) != 0
         {
             return Err(Failure::new(
-                "優先度を戻せませんでした。再試行してください。",
+                i18n::pick("Could not restore the priority. Try again.", "无法恢复优先级，请重试。", "優先度を戻せませんでした。再試行してください。"),
             ));
         }
         Ok(())

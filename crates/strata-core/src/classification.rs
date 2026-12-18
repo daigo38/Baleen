@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::local::{key, leaf, parent, subpath};
 use crate::storage::{Bucket, Cleanup, Kind};
 use crate::FileIdentity;
@@ -5,6 +6,43 @@ use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use strata_platform::list_directory_names;
+
+pub(crate) fn app_identifier_evidence(id: &str) -> String {
+    i18n::pick(
+        format!("App bundle identifier {id}"),
+        format!("应用标识符 {id}"),
+        format!("アプリの識別子 {id}"),
+    )
+}
+
+pub(crate) fn app_identifier_from_evidence(value: &str) -> Option<String> {
+    for prefix in [
+        "App bundle identifier ",
+        "应用标识符 ",
+        "アプリの識別子 ",
+    ] {
+        if let Some(id) = value.strip_prefix(prefix) {
+            return Some(id.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn known_location_evidence() -> &'static str {
+    i18n::pick(
+        "Known support folder name",
+        "已知的保存位置名称",
+        "既知の保存先名で判定",
+    )
+}
+
+pub(crate) fn folder_name_only_evidence() -> &'static str {
+    i18n::pick(
+        "Folder name only; app match unverified",
+        "仅有保存位置名称，尚未确认对应应用",
+        "保存先名のみ。アプリとの対応は未確認",
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,10 +127,15 @@ impl Classification {
         volume: Option<&str>,
         cleanup: Option<Cleanup>,
     ) -> Classification {
+
         let mut value = self.clone();
         value.volume = volume.map(|v| v.to_string());
         let name = leaf(&b.path);
-        value.purpose = b.kind.as_str().to_string();
+        value.purpose = crate::storage::kind_display(b.kind.as_str(), i18n::locale());
+        let dependencies = i18n::pick("Dependency packages", "依赖包", "依存パッケージ");
+        let cache = i18n::pick("Cache", "缓存", "キャッシュ");
+        let shared_store = i18n::pick("Shared store", "共享存储", "共有ストア");
+        let dev_tools = i18n::pick("Dev tools", "开发工具", "開発ツール");
         if [Kind::PNPM, Kind::BUN, Kind::YARN, Kind::NPM, Kind::NODE].contains(&b.kind) {
             value.manager = if b.kind != Kind::NODE {
                 Some(b.kind.as_str().to_string())
@@ -100,7 +143,7 @@ impl Classification {
                 None
             };
             if name == "node_modules" {
-                value.purpose = "依存パッケージ".to_string();
+                value.purpose = dependencies.to_string();
                 if let Some(signal) = &b.dependencies {
                     value.evidence.push(signal.reason.clone());
                     if signal.confidence != Confidence::High {
@@ -108,28 +151,28 @@ impl Classification {
                     }
                 }
             } else if b.cleanup == Some(Cleanup::Cache) {
-                value.purpose = "キャッシュ".to_string();
+                value.purpose = cache.to_string();
             } else {
                 value.purpose = if name == ".pnpm" {
-                    "依存パッケージ".to_string()
+                    dependencies.to_string()
                 } else {
-                    "共有ストア".to_string()
+                    shared_store.to_string()
                 };
             }
         } else if b.kind == Kind::PYTHON {
             value.purpose = if [".venv", "venv", ".tox"].contains(&name.as_str()) {
-                "仮想環境".to_string()
+                i18n::pick("Virtual environment", "虚拟环境", "仮想環境").to_string()
             } else {
-                "キャッシュ".to_string()
+                cache.to_string()
             };
             if b.context.is_none() && ["uv", "pip"].contains(&b.owner.as_str()) {
                 value.manager = Some(b.owner.clone());
             }
             if name == "uv" && b.cleanup.is_none() && b.context.is_none() {
-                value.purpose = "開発ツール".to_string();
+                value.purpose = dev_tools.to_string();
             }
         } else if b.kind == Kind::PACKAGES {
-            value.purpose = "依存パッケージ".to_string();
+            value.purpose = dependencies.to_string();
             if let Some(known) = match name.as_str() {
                 "Pods" => Some("CocoaPods"),
                 "Carthage" => Some("Carthage"),
@@ -140,28 +183,48 @@ impl Classification {
                 && ["Homebrew", "Cargo", "Maven", "Dart", "CocoaPods"].contains(&b.owner.as_str())
             {
                 value.manager = Some(b.owner.clone());
-                value.purpose = "共有ストア".to_string();
+                value.purpose = shared_store.to_string();
             }
         } else if b.kind == Kind::SOURCES {
-            value.purpose = "ソース・設定".to_string();
+            value.purpose = i18n::pick("Source & config", "源码与配置", "ソース・設定").to_string();
         } else if b.kind == Kind::BUILDS {
-            value.purpose = "ビルド成果物".to_string();
+            value.purpose = i18n::pick("Build artifacts", "构建产物", "ビルド成果物").to_string();
             if cleanup.is_none() && value.confidence == Confidence::High {
                 value.confidence = Confidence::Medium;
-                value.evidence.push("出力先のフォルダ名で推定".to_string());
+                value.evidence.push(
+                    i18n::pick(
+                        "Inferred from output folder name",
+                        "根据输出文件夹名称推断",
+                        "出力先のフォルダ名で推定",
+                    )
+                    .to_string(),
+                );
             }
         } else if b.kind == Kind::LOGS {
             value.evidence.push(
                 if b.partial {
-                    "ログの名前・拡張子と保存場所で集計"
+                    i18n::pick(
+                        "Aggregated by log name, extension and location",
+                        "按日志名称、扩展名和保存位置汇总",
+                        "ログの名前・拡張子と保存場所で集計",
+                    )
                 } else {
-                    "ログの保存場所で分類"
+                    i18n::pick(
+                        "Classified by log location",
+                        "根据日志保存位置分类",
+                        "ログの保存場所で分類",
+                    )
                 }
                 .to_string(),
             );
         } else if b.kind == Kind::EXECUTABLES {
             value.evidence.push(
-                "実行形式の拡張子、または拡張子なしで実行権限のあるファイル".to_string(),
+                i18n::pick(
+                    "Executable extension, or file with execute permission and no extension",
+                    "可执行扩展名，或无扩展名但具有执行权限的文件",
+                    "実行形式の拡張子、または拡張子なしで実行権限のあるファイル",
+                )
+                .to_string(),
             );
         } else if [
             Kind::ARCHIVES,
@@ -182,27 +245,55 @@ impl Classification {
         {
             if b.partial || b.identity.map(|i| !i.is_dir).unwrap_or(false) {
                 value.evidence.push(
-                    "ファイル名・拡張子・保存場所と macOS の形式情報で分類".to_string(),
+                    i18n::pick(
+                        "Classified by file name, extension, location and macOS type information",
+                        "根据文件名、扩展名、保存位置和 macOS 类型信息分类",
+                        "ファイル名・拡張子・保存場所と macOS の形式情報で分類",
+                    )
+                    .to_string(),
                 );
             }
         } else if b.kind == Kind::METADATA || b.kind == Kind::RESOURCES {
-            value.evidence.push("ファイル名と保存場所で分類".to_string());
+            value.evidence.push(
+                i18n::pick(
+                    "Classified by file name and location",
+                    "根据文件名和保存位置分类",
+                    "ファイル名と保存場所で分類",
+                )
+                .to_string(),
+            );
         } else if b.kind == Kind::OTHER {
-            value
-                .evidence
-                .push("ファイル名と形式から用途を特定できません".to_string());
+            value.evidence.push(
+                i18n::pick(
+                    "Could not determine purpose from file name and type",
+                    "无法根据文件名和格式确定用途",
+                    "ファイル名と形式から用途を特定できません",
+                )
+                .to_string(),
+            );
         } else if b.kind.is_format() {
-            value.purpose = "用途未判定".to_string();
-            value
-                .evidence
-                .push("拡張子で集計。内容や用途は未確認です".to_string());
+            value.purpose = i18n::pick("Unknown purpose", "用途未知", "用途未判定").to_string();
+            value.evidence.push(
+                i18n::pick(
+                    "Aggregated by extension. Contents and purpose are unverified.",
+                    "按扩展名汇总，内容和用途尚未确认。",
+                    "拡張子で集計。内容や用途は未確認です",
+                )
+                .to_string(),
+            );
         }
         value.regeneration = Some(
             match cleanup {
-                Some(Cleanup::Build) | Some(Cleanup::Derived) => "再ビルド",
-                Some(Cleanup::Dependencies) => "再インストール",
-                Some(Cleanup::Cache) => "再取得・再作成",
-                None => "未確認",
+                Some(Cleanup::Build) | Some(Cleanup::Derived) => {
+                    i18n::pick("Rebuild", "重新构建", "再ビルド")
+                }
+                Some(Cleanup::Dependencies) => {
+                    i18n::pick("Reinstall", "重新安装", "再インストール")
+                }
+                Some(Cleanup::Cache) => {
+                    i18n::pick("Re-fetch / recreate", "重新获取/生成", "再取得・再作成")
+                }
+                None => i18n::pick("Unverified", "未确认", "未確認"),
             }
             .to_string(),
         );
@@ -278,10 +369,10 @@ impl Labels {
                 let mut suffix = String::new();
                 if peers.is_empty() {
                     suffix = match entry.entity {
-                        Entity::Project => "プロジェクト",
-                        Entity::Folder => "フォルダ",
-                        Entity::Tool => "ツール",
-                        _ => "プロセス",
+                        Entity::Project => i18n::pick("Project", "项目", "プロジェクト"),
+                        Entity::Folder => i18n::pick("Folder", "文件夹", "フォルダ"),
+                        Entity::Tool => i18n::pick("Tool", "工具", "ツール"),
+                        _ => i18n::pick("Process", "进程", "プロセス"),
                     }
                     .to_string();
                 } else {
@@ -468,10 +559,15 @@ impl ProjectContext {
     }
 
     pub fn attribution(&self) -> Classification {
+        let evidence = i18n::pick(
+            format!("{} at the project root", self.marker),
+            format!("项目根目录的 {}", self.marker),
+            format!("プロジェクト直下の {}", self.marker),
+        );
         let mut value = Classification::resource(
             Entity::Project,
             &self.path,
-            &format!("プロジェクト直下の {}", self.marker),
+            &evidence,
             Confidence::High,
         );
         value.category = self.category().map(|c| c.to_string());
@@ -484,7 +580,7 @@ impl ProjectContext {
         match self.marker.as_str() {
             "pnpm-workspace.yaml" | "package.json" | "bun.lock" | "bun.lockb"
             | "pnpm-lock.yaml" | "package-lock.json" | "yarn.lock" | "deno.json" | "deno.jsonc" => {
-                Some("JavaScript 系")
+                Some(i18n::pick("JavaScript", "JavaScript", "JavaScript 系"))
             }
             "pyproject.toml" | "Pipfile" | "requirements.txt" | "setup.py" => Some("Python"),
             "Package.swift" => Some("Swift"),
@@ -625,7 +721,12 @@ impl NodeDependencies {
     fn conflict() -> Self {
         Self {
             kind: Kind::NODE,
-            reason: "複数の管理ツールの印があり、判定を保留".to_string(),
+            reason: i18n::pick(
+                "Multiple package manager markers found; deferred",
+                "存在多个包管理器标记，暂不判定",
+                "複数の管理ツールの印があり、判定を保留",
+            )
+            .to_string(),
             confidence: Confidence::Low,
             cleanup: None,
         }
@@ -640,7 +741,11 @@ impl NodeDependencies {
             reason: if self.confidence == Confidence::Medium {
                 self.reason.clone()
             } else {
-                format!("上位プロジェクトの {}", self.reason)
+                i18n::pick(
+                    format!("Parent project: {}", self.reason),
+                    format!("上级项目：{}", self.reason),
+                    format!("上位プロジェクトの {}", self.reason),
+                )
             },
             confidence: Confidence::Medium,
             cleanup: None,
@@ -707,7 +812,7 @@ impl NodeDependencies {
             let reason = format!(
                 "node_modules/{marker}{}",
                 if mismatch {
-                    " とロックファイルが不一致"
+                    i18n::pick(" (lockfile mismatch)", "（与 lockfile 不一致）", " とロックファイルが不一致")
                 } else {
                     ""
                 }
@@ -741,7 +846,12 @@ impl NodeDependencies {
         }
         Self {
             kind: Kind::NODE,
-            reason: "管理ツールを特定できる印がありません".to_string(),
+            reason: i18n::pick(
+                "No package manager markers found",
+                "未找到可识别包管理器的标记",
+                "管理ツールを特定できる印がありません",
+            )
+            .to_string(),
             confidence: Confidence::Low,
             cleanup: None,
         }

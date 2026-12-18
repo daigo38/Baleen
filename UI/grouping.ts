@@ -1,5 +1,6 @@
 import { dimension, entityNames, grid, group, total, type Datum, type Segment, type Side } from "./model";
 import type { DataItem, FilterKey, ProcessRow, ViewState } from "./schema";
+import { labelCategory, t } from "./i18n";
 
 type Entry = DataItem | ProcessRow;
 type Profile = { family: string; category?: string };
@@ -57,9 +58,11 @@ export function memberLabels(entries: Entry[], axis: FilterKey) {
     const c = row.classification;
     const label =
       c && (axis === "owner" || (axis === "project" && c.entity === "project"))
-        ? [entityNames[c.entity], c.category].filter(Boolean).join("・")
+        ? [labelCategory(entityNames[c.entity]), c.category ? labelCategory(c.category) : ""]
+            .filter(Boolean)
+            .join("・")
         : familyOf(axis, key);
-    if (label) labels.set(key, label);
+    if (label) labels.set(key, axis === "owner" || axis === "project" ? label : labelCategory(label));
   }
   return labels;
 }
@@ -139,10 +142,13 @@ function ownerGroups(leaves: Segment[], entries: Entry[], axis: FilterKey, sum: 
         ungrouped.push(...subset);
         continue;
       }
-      const label = axis === "folder" ? (category.split("/").pop() || "/") + " 内" : category;
+      const label =
+        axis === "folder"
+          ? t("group.inside", { name: category.split("/").pop() || "/" })
+          : labelCategory(category);
       out.push(composite(subset, label, family));
     }
-    if (ungrouped.length) out.push(composite(ungrouped.sort(sorted), family));
+    if (ungrouped.length) out.push(composite(ungrouped.sort(sorted), labelCategory(family), family));
   }
   return out;
 }
@@ -175,7 +181,7 @@ function groupedAxis(points: Datum[], entries: Entry[], v: ViewState, side: Side
       if (family) pushGroup(related, family, leaf);
       else groups.push(leaf);
     }
-    for (const [family, nodes] of related) groups.push(composite(nodes, family));
+    for (const [family, nodes] of related) groups.push(composite(nodes, labelCategory(family), family));
   }
   return [...head, ...groups.sort(sorted)];
 }

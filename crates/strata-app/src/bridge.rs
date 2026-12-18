@@ -1,14 +1,14 @@
+use crate::app::UserEvent;
 use crate::app::{event_values, App, ResultMessage};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
+use strata_core::storage::Kind;
 use strata_core::{
-    cloud_provider_for_path, delete_simulator, epoch, erase_simulator,
+    cloud_provider_for_path, delete_simulator, epoch, erase_simulator, i18n,
     initial_last_for_schedule, leaf, new_uuid, physical_directory, subpath, Activity, Discovery,
     ExternalStorage, ExternalStorageKind, Failure, Inspector, PlanMetric, Rule, RuleAction,
     RuleTrigger, SamplePoint, StorageItem,
 };
-use crate::app::UserEvent;
-use strata_core::storage::Kind;
 
 impl App {
     pub(crate) fn handle_ipc(&mut self, body: &str) {
@@ -44,29 +44,42 @@ impl App {
             }
             if self.dev_mode && !detail.is_empty() {
                 eprintln!("Strata UI error: {detail}");
-                self.fail(&format!(
-                    "表示を更新できません（{detail}）。ウインドウを一度閉じて開き直してください。"
+                self.fail(&i18n::pick(
+                    format!(
+                        "Could not update the display ({detail}). Close and reopen the window once."
+                    ),
+                    format!("无法更新显示（{detail}）。请关闭并重新打开窗口一次。"),
+                    format!(
+                        "表示を更新できません（{detail}）。ウインドウを一度閉じて開き直してください。"
+                    ),
                 ));
                 return;
             }
-            self.fail("表示を更新できません。ウインドウを一度閉じて開き直してください。");
+            self.fail(i18n::pick(
+                "Could not update the display. Close and reopen the window once.",
+                "无法更新显示。请关闭并重新打开窗口一次。",
+                "表示を更新できません。ウインドウを一度閉じて開き直してください。",
+            ));
             return;
         }
         if !self.loaded {
             return;
         }
-        if self.testing
-            && !["review", "inspect", "stop-inspect", "cancel-review"].contains(&kind)
-        {
+        if self.testing && !["review", "inspect", "stop-inspect", "cancel-review"].contains(&kind) {
             return;
         }
         if self.failed_to_load && !["inspect", "stop-inspect", "export", "reveal"].contains(&kind) {
-            self.fail("設定を読み込めないため、変更操作を停止しました。");
+            self.fail(i18n::pick(
+                "Settings could not be loaded, so changes are disabled.",
+                "无法加载设置，因此已停止更改操作。",
+                "設定を読み込めないため、変更操作を停止しました。",
+            ));
             return;
         }
         let id = obj
             .get("id")
             .and_then(Value::as_str)
+            .or_else(|| obj.get("key").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
         let ids = string_array(obj.get("ids"));
@@ -86,13 +99,24 @@ impl App {
                         .as_ref()
                         .and_then(|scan| scan.items.iter().find(|item| item.id == id))
                         .cloned()
-                        .ok_or_else(|| Failure::new("項目が見つかりません。"))?;
+                        .ok_or_else(|| {
+                            Failure::new(i18n::pick(
+                                "Item not found.",
+                                "找不到项目。",
+                                "項目が見つかりません。",
+                            ))
+                        })?;
                     if kind == "inspect" {
                         self.inspect(item, parts);
                     } else {
                         let path = Inspector::resolve(&item, &parts)?;
-                        strata_platform::reveal_in_file_manager(&path)
-                            .map_err(|_| Failure::new("フォルダを開けませんでした。"))?;
+                        strata_platform::reveal_in_file_manager(&path).map_err(|_| {
+                            Failure::new(i18n::pick(
+                                "Could not open the folder.",
+                                "无法打开文件夹。",
+                                "フォルダを開けませんでした。",
+                            ))
+                        })?;
                     }
                 }
                 "stop-inspect" => {
@@ -122,12 +146,13 @@ impl App {
                         .unwrap_or("")
                         .to_string();
                     let bytes = value_u64(obj.get("bytes")).unwrap_or(0);
-                    let booted = obj
-                        .get("booted")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    let booted = obj.get("booted").and_then(Value::as_bool).unwrap_or(false);
                     if self.acting {
-                        return Err(Failure::new("別の処理を実行中です。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Another operation is running.",
+                            "正在执行其他处理。",
+                            "別の処理を実行中です。",
+                        )));
                     }
                     self.acting = true;
                     let action = kind.to_string();
@@ -147,11 +172,20 @@ impl App {
                     });
                 }
                 "lower" | "reset" | "quit" => {
-                    let pid = value_i64(obj.get("pid"))
-                        .ok_or_else(|| Failure::new("プロセスを選んでください。"))?
-                        as i32;
-                    let start = value_u64(obj.get("start"))
-                        .ok_or_else(|| Failure::new("プロセスを選んでください。"))?;
+                    let pid = value_i64(obj.get("pid")).ok_or_else(|| {
+                        Failure::new(i18n::pick(
+                            "Select a process.",
+                            "请选择进程。",
+                            "プロセスを選んでください。",
+                        ))
+                    })? as i32;
+                    let start = value_u64(obj.get("start")).ok_or_else(|| {
+                        Failure::new(i18n::pick(
+                            "Select a process.",
+                            "请选择进程。",
+                            "プロセスを選んでください。",
+                        ))
+                    })?;
                     if kind == "reset" {
                         if let Some(limit) = self
                             .limits
@@ -171,11 +205,17 @@ impl App {
                                 })
                                 .unwrap_or(false);
                             if !row_present {
-                                return Err(Failure::new("対象のプロセスは終了しました。"));
+                                return Err(Failure::new(i18n::pick(
+                                    "The target process has exited.",
+                                    "目标进程已结束。",
+                                    "対象のプロセスは終了しました。",
+                                )));
                             }
-                            return Err(Failure::new(
+                            return Err(Failure::new(i18n::pick(
+                                "This process priority has already been restored.",
+                                "此进程的优先级已经恢复。",
                                 "このプロセスの優先度はすでに戻っています。",
-                            ));
+                            )));
                         }
                     } else {
                         let row = self
@@ -187,7 +227,13 @@ impl App {
                                     .find(|row| row.pid == pid && row.start == start)
                             })
                             .cloned()
-                            .ok_or_else(|| Failure::new("対象のプロセスは終了しました。"))?;
+                            .ok_or_else(|| {
+                                Failure::new(i18n::pick(
+                                    "The target process has exited.",
+                                    "目标进程已结束。",
+                                    "対象のプロセスは終了しました。",
+                                ))
+                            })?;
                         match kind {
                             "lower" => self.throttle(&row, None)?,
                             "quit" => self.quit_process(&row)?,
@@ -197,22 +243,44 @@ impl App {
                     self.refresh(false, false, false);
                     self.sample();
                     let message = if kind == "quit" {
-                        "通常終了を依頼しました。"
+                        i18n::pick(
+                            "Requested a normal quit.",
+                            "已请求正常退出。",
+                            "通常終了を依頼しました。",
+                        )
                     } else if kind == "reset" {
-                        "優先度を元に戻しました。"
+                        i18n::pick(
+                            "Restored the priority.",
+                            "已恢复优先级。",
+                            "優先度を元に戻しました。",
+                        )
                     } else {
-                        "優先度を10分間下げました。"
+                        i18n::pick(
+                            "Lowered the priority for 10 minutes.",
+                            "已降低优先级 10 分钟。",
+                            "優先度を10分間下げました。",
+                        )
                     };
                     self.emit("done", ResultMessage::new(message, None));
                 }
                 "export" => {
                     let plan = match obj.get("plan") {
                         None => None,
-                        Some(Value::String(raw)) => Some(PlanMetric::from_raw(raw).ok_or_else(
-                            || Failure::new("最適化の対象を確認してください。"),
-                        )?),
+                        Some(Value::String(raw)) => {
+                            Some(PlanMetric::from_raw(raw).ok_or_else(|| {
+                                Failure::new(i18n::pick(
+                                    "Check the optimization target.",
+                                    "请确认优化对象。",
+                                    "最適化の対象を確認してください。",
+                                ))
+                            })?)
+                        }
                         Some(_) => {
-                            return Err(Failure::new("最適化の対象を確認してください。"));
+                            return Err(Failure::new(i18n::pick(
+                                "Check the optimization target.",
+                                "请确认优化对象。",
+                                "最適化の対象を確認してください。",
+                            )));
                         }
                     };
                     let format = obj
@@ -232,14 +300,35 @@ impl App {
                 "copy" => {
                     let text = obj.get("text").and_then(Value::as_str).unwrap_or("");
                     if text.is_empty() || text.chars().count() > 8192 {
-                        return Err(Failure::new("コピーする内容を確認してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Check the content to copy.",
+                            "请确认要复制的内容。",
+                            "コピーする内容を確認してください。",
+                        )));
                     }
-                    let mut clipboard = arboard::Clipboard::new()
-                        .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
-                    clipboard
-                        .set_text(text.to_string())
-                        .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
-                    self.emit("message", "コマンドをコピーしました。".to_string());
+                    let mut clipboard = arboard::Clipboard::new().map_err(|_| {
+                        Failure::new(i18n::pick(
+                            "Could not copy to the clipboard.",
+                            "无法复制到剪贴板。",
+                            "クリップボードにコピーできませんでした。",
+                        ))
+                    })?;
+                    clipboard.set_text(text.to_string()).map_err(|_| {
+                        Failure::new(i18n::pick(
+                            "Could not copy to the clipboard.",
+                            "无法复制到剪贴板。",
+                            "クリップボードにコピーできませんでした。",
+                        ))
+                    })?;
+                    self.emit(
+                        "message",
+                        i18n::pick(
+                            "Copied the command.",
+                            "已复制命令。",
+                            "コマンドをコピーしました。",
+                        )
+                        .to_string(),
+                    );
                 }
                 "open-url" => {
                     let url = obj.get("url").and_then(Value::as_str).unwrap_or("");
@@ -247,19 +336,27 @@ impl App {
                         || url.len() > 2048
                         || url.chars().any(|c| c.is_control() || c.is_whitespace())
                     {
-                        return Err(Failure::new("開ける URL ではありません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "This URL cannot be opened.",
+                            "无法打开此 URL。",
+                            "開ける URL ではありません。",
+                        )));
                     }
                     #[cfg(target_os = "macos")]
-                    let status = std::process::Command::new("/usr/bin/open")
-                        .arg(url)
-                        .spawn();
+                    let status = std::process::Command::new("/usr/bin/open").arg(url).spawn();
                     #[cfg(target_os = "windows")]
                     let status = std::process::Command::new("cmd")
                         .args(["/C", "start", "", url])
                         .spawn();
                     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                     let status = std::process::Command::new("xdg-open").arg(url).spawn();
-                    status.map_err(|_| Failure::new("ブラウザで開けませんでした。"))?;
+                    status.map_err(|_| {
+                        Failure::new(i18n::pick(
+                            "Could not open in the browser.",
+                            "无法在浏览器中打开。",
+                            "ブラウザで開けませんでした。",
+                        ))
+                    })?;
                 }
                 "setting" => self.update_setting(&id, obj.get("value"))?,
                 "check-update" => self.start_update_check(),
@@ -281,9 +378,17 @@ impl App {
                         Some(path) => path,
                         None => {
                             let title = if kind == ExternalStorageKind::Ssd {
-                                "外付け SSD の保存先を選択"
+                                i18n::pick(
+                                    "Choose the external SSD destination",
+                                    "选择外接 SSD 的保存位置",
+                                    "外付け SSD の保存先を選択",
+                                )
                             } else {
-                                "クラウドストレージのフォルダを選択"
+                                i18n::pick(
+                                    "Choose the cloud storage folder",
+                                    "选择云存储文件夹",
+                                    "クラウドストレージのフォルダを選択",
+                                )
                             };
                             let Some(selected) =
                                 rfd::FileDialog::new().set_title(title).pick_folder()
@@ -294,9 +399,11 @@ impl App {
                         }
                     };
                     let Some(path) = physical_directory(&raw) else {
-                        return Err(Failure::new(
+                        return Err(Failure::new(i18n::pick(
+                            "Could not access the selected folder. Check its location and permissions.",
+                            "无法访问所选文件夹。请检查位置与访问权限。",
                             "選択したフォルダにアクセスできません。場所とアクセス権を確認してください。",
-                        ));
+                        )));
                     };
                     let requested_name = obj
                         .get("name")
@@ -333,8 +440,7 @@ impl App {
                                 leaf_name
                             }
                         });
-                        let symlink =
-                            symlink_value.unwrap_or(kind == ExternalStorageKind::Ssd);
+                        let symlink = symlink_value.unwrap_or(kind == ExternalStorageKind::Ssd);
                         let storage = ExternalStorage {
                             id: new_uuid(),
                             name,
@@ -350,18 +456,34 @@ impl App {
                     self.store.write(&config, "settings")?;
                     self.settings = config;
                     self.refresh(false, false, false);
-                    self.emit("message", "外部ストレージを登録しました。".to_string());
+                    self.emit(
+                        "message",
+                        i18n::pick(
+                            "Registered the external storage.",
+                            "已登记外部存储。",
+                            "外部ストレージを登録しました。",
+                        )
+                        .to_string(),
+                    );
                     self.emit("external-storage-added", storage_id);
                 }
                 "remove-external-storage" => {
                     if id.is_empty() {
-                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "External storage not found.",
+                            "找不到外部存储。",
+                            "外部ストレージが見つかりません。",
+                        )));
                     }
                     let mut config = self.settings.clone();
                     let before = config.external_storages.len();
                     config.external_storages.retain(|storage| storage.id != id);
                     if config.external_storages.len() == before {
-                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "External storage not found.",
+                            "找不到外部存储。",
+                            "外部ストレージが見つかりません。",
+                        )));
                     }
                     self.store.write(&config, "settings")?;
                     self.settings = config;
@@ -369,7 +491,11 @@ impl App {
                 }
                 "toggle-external-storage-symlink" => {
                     if id.is_empty() {
-                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "External storage not found.",
+                            "找不到外部存储。",
+                            "外部ストレージが見つかりません。",
+                        )));
                     }
                     let mut config = self.settings.clone();
                     let Some(storage) = config
@@ -377,7 +503,11 @@ impl App {
                         .iter_mut()
                         .find(|storage| storage.id == id)
                     else {
-                        return Err(Failure::new("外部ストレージが見つかりません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "External storage not found.",
+                            "找不到外部存储。",
+                            "外部ストレージが見つかりません。",
+                        )));
                     };
                     storage.symlink = obj
                         .get("symlink")
@@ -388,10 +518,7 @@ impl App {
                     self.refresh(false, false, false);
                 }
                 "offload" => {
-                    let storage_id = obj
-                        .get("storageId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let storage_id = obj.get("storageId").and_then(Value::as_str).unwrap_or("");
                     let Some(destination) = self
                         .settings
                         .external_storages
@@ -399,12 +526,18 @@ impl App {
                         .find(|storage| storage.id == storage_id)
                         .cloned()
                     else {
-                        return Err(Failure::new(
+                        return Err(Failure::new(i18n::pick(
+                            "The offload destination external storage was not found. Check the registered storages.",
+                            "找不到转移目标的外部存储。请检查登记信息。",
                             "退避先の外部ストレージが見つかりません。登録を確認してください。",
-                        ));
+                        )));
                     };
                     if ids.is_empty() {
-                        return Err(Failure::new("退避する項目を選択してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Select items to offload.",
+                            "请选择要转移的项目。",
+                            "退避する項目を選択してください。",
+                        )));
                     }
                     let mut items: Vec<StorageItem> = Vec::new();
                     for item_id in &ids {
@@ -417,9 +550,11 @@ impl App {
                             .and_then(|scan| scan.items.iter().find(|item| &item.id == item_id))
                             .cloned()
                         else {
-                            return Err(Failure::new(
+                            return Err(Failure::new(i18n::pick(
+                                "The item was not found. Check the scan results.",
+                                "找不到目标。请检查扫描结果。",
                                 "対象が見つかりません。スキャン結果を確認してください。",
-                            ));
+                            )));
                         };
                         items.push(item);
                     }
@@ -427,15 +562,27 @@ impl App {
                 }
                 "rule" => {
                     let Some(rule_value) = obj.get("rule") else {
-                        return Err(Failure::new("オートメーションを選択してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Select an automation.",
+                            "请选择自动化。",
+                            "オートメーションを選択してください。",
+                        )));
                     };
                     if rule_value.is_null() {
-                        return Err(Failure::new("オートメーションを選択してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Select an automation.",
+                            "请选择自动化。",
+                            "オートメーションを選択してください。",
+                        )));
                     }
                     let mut rule: Rule = serde_json::from_value(rule_value.clone())
                         .map_err(|error| Failure::new(error.to_string()))?;
                     if !rule.valid() {
-                        return Err(Failure::new("しきい値と継続時間を確認してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Check the threshold and duration.",
+                            "请确认阈值与持续时间。",
+                            "しきい値と継続時間を確認してください。",
+                        )));
                     }
                     let old = self.rules.iter().find(|item| item.id == rule.id).cloned();
                     let scan_items: Vec<StorageItem> = self
@@ -488,25 +635,37 @@ impl App {
                                 || previous.action_owner_id != rule.action_owner_id
                         })
                         .unwrap_or(true);
-                    if !rule.enabled
-                        || changed_target
-                        || rule.action != RuleAction::Throttle
-                    {
+                    if !rule.enabled || changed_target || rule.action != RuleAction::Throttle {
                         self.clear_expired(false, Some(&rule.id));
                     }
                     self.record(Activity::simple(
                         "rule",
                         &rule.title(),
                         if rule.enabled {
-                            "オートメーションを有効にしました。"
+                            i18n::pick(
+                                "Enabled the automation.",
+                                "已启用自动化。",
+                                "オートメーションを有効にしました。",
+                            )
                         } else {
-                            "オートメーションを停止しました。"
+                            i18n::pick(
+                                "Disabled the automation.",
+                                "已停止自动化。",
+                                "オートメーションを停止しました。",
+                            )
                         },
                     ));
                     self.refresh(false, false, false);
                     self.emit(
                         "done",
-                        ResultMessage::new("オートメーションを保存しました。", Some("rules")),
+                        ResultMessage::new(
+                            i18n::pick(
+                                "Saved the automation.",
+                                "已保存自动化。",
+                                "オートメーションを保存しました。",
+                            ),
+                            Some("rules"),
+                        ),
                     );
                     if let Some(scan) = self.scan.clone() {
                         self.handle_rules(None, Some(&scan.items));
@@ -516,9 +675,12 @@ impl App {
                     }
                 }
                 "remove-rule" => {
-                    let Some(rule) = self.rules.iter().find(|item| item.id == id).cloned()
-                    else {
-                        return Err(Failure::new("オートメーションが見つかりません。"));
+                    let Some(rule) = self.rules.iter().find(|item| item.id == id).cloned() else {
+                        return Err(Failure::new(i18n::pick(
+                            "Automation not found.",
+                            "找不到自动化。",
+                            "オートメーションが見つかりません。",
+                        )));
                     };
                     let list: Vec<Rule> = self
                         .rules
@@ -533,12 +695,23 @@ impl App {
                     self.record(Activity::simple(
                         "rule",
                         &rule.title(),
-                        "オートメーションを削除しました。",
+                        i18n::pick(
+                            "Deleted the automation.",
+                            "已删除自动化。",
+                            "オートメーションを削除しました。",
+                        ),
                     ));
                     self.refresh(false, false, false);
                     self.emit(
                         "done",
-                        ResultMessage::new("オートメーションを削除しました。", None),
+                        ResultMessage::new(
+                            i18n::pick(
+                                "Deleted the automation.",
+                                "已删除自动化。",
+                                "オートメーションを削除しました。",
+                            ),
+                            None,
+                        ),
                     );
                 }
                 _ => {}
@@ -553,14 +726,40 @@ impl App {
     fn update_setting(&mut self, key: &str, value: Option<&Value>) -> Result<(), Failure> {
         let mut config = self.settings.clone();
         let enabled = matches!(value, Some(Value::Bool(true)));
+        if key == "language" {
+            let language = value
+                .and_then(Value::as_str)
+                .filter(|code| matches!(*code, "auto" | "en" | "zh" | "ja"))
+                .ok_or_else(|| {
+                    Failure::new(i18n::pick(
+                        "Unsupported language setting.",
+                        "不支持的语言设置。",
+                        "対応していない言語設定です。",
+                    ))
+                })?;
+            config.language = language.to_string();
+        }
         match key {
+            "language" => {}
             "menu" => config.menu = enabled,
             "notify" => {
                 if enabled {
                     if !self.testing
-                        && strata_platform::notify("Strata", "通知を有効にしました。").is_err()
+                        && strata_platform::notify(
+                            "Strata",
+                            i18n::pick(
+                                "Notifications enabled.",
+                                "已启用通知。",
+                                "通知を有効にしました。",
+                            ),
+                        )
+                        .is_err()
                     {
-                        self.fail("システム設定で Strata の通知を許可してください。");
+                        self.fail(i18n::pick(
+                            "Allow Strata notifications in System Settings.",
+                            "请在系统设置中允许 Strata 的通知。",
+                            "システム設定で Strata の通知を許可してください。",
+                        ));
                         return Ok(());
                     }
                     config.notify = true;
@@ -570,10 +769,18 @@ impl App {
             }
             "automatic-folder" => {
                 let Some(path) = value.and_then(Value::as_str) else {
-                    return Err(Failure::new("開発フォルダを再スキャンしてください。"));
+                    return Err(Failure::new(i18n::pick(
+                        "Rescan the development folders.",
+                        "请重新扫描开发文件夹。",
+                        "開発フォルダを再スキャンしてください。",
+                    )));
                 };
                 let Some(scan) = &self.scan else {
-                    return Err(Failure::new("開発フォルダを再スキャンしてください。"));
+                    return Err(Failure::new(i18n::pick(
+                        "Rescan the development folders.",
+                        "请重新扫描开发文件夹。",
+                        "開発フォルダを再スキャンしてください。",
+                    )));
                 };
                 let known = scan
                     .discovered_folders
@@ -586,7 +793,11 @@ impl App {
                         .map(|folders| folders.iter().any(|folder| folder == path))
                         .unwrap_or(false);
                 if !known {
-                    return Err(Failure::new("開発フォルダを再スキャンしてください。"));
+                    return Err(Failure::new(i18n::pick(
+                        "Rescan the development folders.",
+                        "请重新扫描开发文件夹。",
+                        "開発フォルダを再スキャンしてください。",
+                    )));
                 }
                 let mut selected: Vec<String> = config
                     .automatic_selection
@@ -600,7 +811,11 @@ impl App {
                         .iter()
                         .any(|folder| subpath(path, folder) || subpath(folder, path))
                     {
-                        return Err(Failure::new("追加済みのフォルダと重なります。"));
+                        return Err(Failure::new(i18n::pick(
+                            "This overlaps a folder that is already added.",
+                            "与已添加的文件夹重叠。",
+                            "追加済みのフォルダと重なります。",
+                        )));
                     }
                     selected.push(path.to_string());
                 }
@@ -610,10 +825,18 @@ impl App {
             }
             "linked-folders" => {
                 let Some(id) = value.and_then(Value::as_str) else {
-                    return Err(Failure::new("リンク先が変わりました。再スキャンしてください。"));
+                    return Err(Failure::new(i18n::pick(
+                        "The link targets have changed. Rescan.",
+                        "链接目标已变化。请重新扫描。",
+                        "リンク先が変わりました。再スキャンしてください。",
+                    )));
                 };
                 let Some(scan) = &self.scan else {
-                    return Err(Failure::new("リンク先が変わりました。再スキャンしてください。"));
+                    return Err(Failure::new(i18n::pick(
+                        "The link targets have changed. Rescan.",
+                        "链接目标已变化。请重新扫描。",
+                        "リンク先が変わりました。再スキャンしてください。",
+                    )));
                 };
                 let group = scan
                     .linked_folders
@@ -634,7 +857,11 @@ impl App {
                         }
                     }
                     _ => {
-                        return Err(Failure::new("リンク先が変わりました。再スキャンしてください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "The link targets have changed. Rescan.",
+                            "链接目标已变化。请重新扫描。",
+                            "リンク先が変わりました。再スキャンしてください。",
+                        )));
                     }
                 }
             }
@@ -696,10 +923,16 @@ impl App {
         }
         self.store.write(&config, "settings")?;
         self.settings = config;
-        if key == "menu" && self.settings.menu {
-            self.ensure_agent_running();
+        if key == "language" {
+            i18n::set_locale(i18n::resolve_locale(&self.settings.language));
+            self.refresh_language_controls();
+            self.relocalize_update();
+        } else {
+            if key == "menu" && self.settings.menu {
+                self.ensure_agent_running();
+            }
+            self.configure_status();
         }
-        self.configure_status();
         if key == "guardHistory" {
             self.guard_points = if self.settings.guard_history {
                 SamplePoint::guard_history(None, epoch())
@@ -727,14 +960,22 @@ impl App {
 
     pub(crate) fn add_folder(&mut self) {
         let Some(selected) = rfd::FileDialog::new()
-            .set_title("スキャン対象に追加")
+            .set_title(i18n::pick(
+                "Add to Scan Targets",
+                "添加到扫描对象",
+                "スキャン対象に追加",
+            ))
             .pick_folder()
         else {
             return;
         };
         let raw = selected.to_string_lossy().replace('\\', "/");
         let Some(path) = physical_directory(&raw) else {
-            self.fail("選択したフォルダにアクセスできません。場所とアクセス権を確認してください。");
+            self.fail(i18n::pick(
+                "Could not access the selected folder. Check its location and permissions.",
+                "无法访问所选文件夹。请检查位置与访问权限。",
+                "選択したフォルダにアクセスできません。場所とアクセス権を確認してください。",
+            ));
             return;
         };
         let mut config = self.settings.clone();
@@ -752,7 +993,11 @@ impl App {
             .iter()
             .any(|folder| subpath(&path, folder) || subpath(folder, &path));
         if overlaps_scan || overlaps_config {
-            self.fail("スキャン範囲が重複します。既存の範囲と重ならないフォルダを選んでください。");
+            self.fail(i18n::pick(
+                "The scan range overlaps. Choose a folder that does not overlap existing ranges.",
+                "扫描范围重叠。请选择不与现有范围重叠的文件夹。",
+                "スキャン範囲が重複します。既存の範囲と重ならないフォルダを選んでください。",
+            ));
             return;
         }
         config.folders.push(path);

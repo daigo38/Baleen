@@ -1,0 +1,4 @@
+"NSRemovableVolumesUsageDescription" = "選択した外付けディスクの容量と最終アクセス日時を集計します。";
+"NSDownloadsFolderUsageDescription" = "選択したダウンロードフォルダの容量と最終アクセス日時を集計します。";
+"NSDocumentsFolderUsageDescription" = "選択した書類フォルダの容量と最終アクセス日時を集計します。";
+"NSDesktopFolderUsageDescription" = "選択したデスクトップの容量と最終アクセス日時を集計します。";

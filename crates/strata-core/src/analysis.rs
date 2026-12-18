@@ -4,9 +4,10 @@ use crate::detection::{
     churn_advice, growth_advice, orphan_advice, package_store_advice, runtime_advice,
     simulator_advice, stale_hoard_advice, surge_advice, unused_app_advice, CapacityHistory,
 };
+use crate::i18n;
 use crate::live::{LiveSample, Pressure, RuntimeRow, SamplePoint, Usage};
 use crate::local::{number, LocalStore, GIB, MIB};
-use crate::storage::{Cleanup, Kind, Settings, StorageItem, Volume};
+use crate::storage::{kind_display, Cleanup, Kind, Settings, StorageItem, Volume};
 use crate::Failure;
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Serialize};
@@ -217,8 +218,8 @@ impl PlanMetric {
 
     pub fn label(&self) -> &'static str {
         match self {
-            PlanMetric::Storage => "ストレージ",
-            PlanMetric::Memory => "メモリ",
+            PlanMetric::Storage => i18n::pick("Storage", "存储", "ストレージ"),
+            PlanMetric::Memory => i18n::pick("Memory", "内存", "メモリ"),
             PlanMetric::Cpu => "CPU",
         }
     }
@@ -490,22 +491,50 @@ impl Advice {
             if let Some(event) = previous.get(&again.path) {
                 let days = ((at - event.at) / 86400).max(0);
                 let period = if days == 0 {
-                    "24時間以内".to_string()
+                    i18n::pick("within 24 hours", "24 小时内", "24時間以内").to_string()
                 } else {
-                    format!("{days}日")
+                    i18n::pick(
+                        format!("{days} days"),
+                        format!("{days} 天"),
+                        format!("{days}日"),
+                    )
                 };
                 let tip = if again.cleanup == Some(Cleanup::Dependencies) {
-                    "使う依存パッケージは残し、増加を監視します。"
+                    i18n::pick(
+                        "Keep the dependencies you need and watch for growth.",
+                        "保留仍需使用的依赖包，并监控其增长。",
+                        "使う依存パッケージは残し、増加を監視します。",
+                    )
                 } else {
-                    "使うデータは残し、保存期間や容量の上限を設定してください。"
+                    i18n::pick(
+                        "Keep the data you need and set a retention period or size limit.",
+                        "保留仍需使用的数据，并设置保存期限或容量上限。",
+                        "使うデータは残し、保存期間や容量の上限を設定してください。",
+                    )
                 };
                 inspect_advice.push(Advice {
                     id: format!("again-{}", again.id),
                     action: AdviceAction::Inspect,
-                    title: format!("{} の {} が再作成されています", again.owner, again.name),
-                    reason: format!(
-                        "前回の整理から{period}で、同じ場所に {} のデータがあります。",
-                        number(again.bytes)
+                    title: i18n::pick(
+                        format!("{} in {} keeps being recreated", again.name, again.owner),
+                        format!("{} 的 {} 又被重新生成", again.owner, again.name),
+                        format!("{} の {} が再作成されています", again.owner, again.name),
+                    ),
+                    reason: i18n::pick(
+                        format!(
+                            "{} of data is back in the same place {} after the last cleanup.",
+                            number(again.bytes),
+                            period
+                        ),
+                        format!(
+                            "上次清理 {} 后，同一位置又出现了 {} 的数据。",
+                            period,
+                            number(again.bytes)
+                        ),
+                        format!(
+                            "前回の整理から{period}で、同じ場所に {} のデータがあります。",
+                            number(again.bytes)
+                        ),
                     ),
                     next: tip.to_string(),
                     owner: Some(again.owner.clone()),
@@ -604,44 +633,87 @@ impl Advice {
             let count = candidates.len();
             let (id, title, next, label) = if group == "workspace" {
                 let title = if count == 1 {
-                    format!("{} の {} を整理", primary.owner, primary.name)
+                    i18n::pick(
+                        format!("Clean up {} in {}", primary.name, primary.owner),
+                        format!("整理 {} 的 {}", primary.owner, primary.name),
+                        format!("{} の {} を整理", primary.owner, primary.name),
+                    )
                 } else {
-                    format!("休眠プロジェクトの依存・ビルド（{count} 件）を整理")
+                    i18n::pick(
+                        format!("Clean up dependencies and builds in dormant projects ({count} items)"),
+                        format!("整理休眠项目的依赖和构建产物（{count} 项）"),
+                        format!("休眠プロジェクトの依存・ビルド（{count} 件）を整理"),
+                    )
                 };
                 let next = match primary.cleanup {
-                    Some(Cleanup::Dependencies) => {
-                        "再開時に依存パッケージを入れ直すため、使うプロジェクトは残してください。"
-                    }
-                    _ => "次回のビルドで再生成します。",
+                    Some(Cleanup::Dependencies) => i18n::pick(
+                        "Dependencies must be reinstalled when you resume a project; keep projects you still use.",
+                        "恢复项目时需要重新安装依赖包，请保留仍在使用的项目。",
+                        "再開時に依存パッケージを入れ直すため、使うプロジェクトは残してください。",
+                    ),
+                    _ => i18n::pick(
+                        "Regenerated on the next build.",
+                        "下次构建时会重新生成。",
+                        "次回のビルドで再生成します。",
+                    ),
                 };
                 (
                     "clean-workspace".to_string(),
                     title,
                     next.to_string(),
-                    "古い成果物を定期整理",
+                    i18n::pick(
+                        "Clean old artifacts regularly",
+                        "定期清理旧产物",
+                        "古い成果物を定期整理",
+                    ),
                 )
             } else {
                 let title = if count == 1 {
-                    format!("{} の {} を整理", primary.owner, primary.name)
+                    i18n::pick(
+                        format!("Clean up {} in {}", primary.name, primary.owner),
+                        format!("整理 {} 的 {}", primary.owner, primary.name),
+                        format!("{} の {} を整理", primary.owner, primary.name),
+                    )
                 } else {
-                    format!("再生成できる古いキャッシュ（{count} 件）を整理")
+                    i18n::pick(
+                        format!("Clean up regenerable old caches ({count} items)"),
+                        format!("整理可重新生成的旧缓存（{count} 项）"),
+                        format!("再生成できる古いキャッシュ（{count} 件）を整理"),
+                    )
                 };
                 (
                     "clean-cache".to_string(),
                     title,
-                    "次回の利用時に再作成されます。".to_string(),
-                    "古いキャッシュを定期整理",
+                    i18n::pick(
+                        "Recreated on next use.",
+                        "下次使用时会重新生成。",
+                        "次回の利用時に再作成されます。",
+                    )
+                    .to_string(),
+                    i18n::pick(
+                        "Clean old caches regularly",
+                        "定期清理旧缓存",
+                        "古いキャッシュを定期整理",
+                    ),
                 )
             };
-            let mut reason = format!("ファイルの最終参照・更新から {age} 日以上経過しています。");
+            let mut reason = i18n::pick(
+                format!("Files have not been accessed or modified for {age}+ days."),
+                format!("文件的最后访问或更新已超过 {age} 天。"),
+                format!("ファイルの最終参照・更新から {age} 日以上経過しています。"),
+            );
             if count > 1 {
                 let top = candidates
                     .iter()
                     .take(3)
                     .map(|item| format!("{} {}", item.owner, number(item.bytes)))
                     .collect::<Vec<_>>()
-                    .join("、");
-                reason.push_str(&format!("主な内訳は {top} です。"));
+                    .join(i18n::pick(", ", "、", "、"));
+                reason.push_str(&i18n::pick(
+                    format!(" Main items: {top}."),
+                    format!("主要明细：{top}。"),
+                    format!("主な内訳は {top} です。"),
+                ));
             }
             storage_advice.push(Advice {
                 id,
@@ -698,24 +770,46 @@ impl Advice {
         let mut free_advice: Vec<Advice> = Vec::new();
         if let Some(live) = live {
             if live.total > 0 && live.free <= live.total / 20 {
-                let mut reason = format!(
-                    "内蔵ディスクの空きは {} で、総容量の5%以下です。",
-                    number(live.free)
+                let mut reason = i18n::pick(
+                    format!(
+                        "Internal disk has {} free, which is 5% or less of its total capacity.",
+                        number(live.free)
+                    ),
+                    format!(
+                        "内置磁盘剩余 {}，低于总容量的 5%。",
+                        number(live.free)
+                    ),
+                    format!(
+                        "内蔵ディスクの空きは {} で、総容量の5%以下です。",
+                        number(live.free)
+                    ),
                 );
                 if let Some(range) = &evidence.free_disk {
                     if range.samples > 1 {
-                        reason.push_str(&format!(
-                            " 24時間の最小は {} です。",
-                            number(range.minimum_bytes)
+                        reason.push_str(&i18n::pick(
+                            format!(
+                                " The 24-hour minimum is {}.",
+                                number(range.minimum_bytes)
+                            ),
+                            format!("24 小时最小值为 {}。", number(range.minimum_bytes)),
+                            format!(" 24時間の最小は {} です。", number(range.minimum_bytes)),
                         ));
                     }
                 }
                 let mut advice = Advice::new(
                     "disk-free",
                     AdviceAction::Free,
-                    "空き容量を回復し、スナップショットと急減を確認する",
+                    i18n::pick(
+                        "Recover free space and check snapshots and sudden drops",
+                        "恢复可用空间，并检查快照和骤减情况",
+                        "空き容量を回復し、スナップショットと急減を確認する",
+                    ),
                     reason,
-                    "ローカルスナップショットと増えた項目を確認し、空き容量の急減を監視します。",
+                    i18n::pick(
+                        "Check local snapshots and newly grown items, and watch for sudden drops in free space.",
+                        "检查本地快照和新增项目，并监控可用空间骤减。",
+                        "ローカルスナップショットと増えた項目を確認し、空き容量の急減を監視します。",
+                    ),
                 );
                 advice.command = Some("tmutil listlocalsnapshots /".to_string());
                 advice.suggested_rule = Some(SuggestedRule {
@@ -723,7 +817,12 @@ impl Advice {
                     target: String::new(),
                     owner: None,
                     action: RuleAction::Notify,
-                    label: "空き容量の急減を監視".to_string(),
+                    label: i18n::pick(
+                        "Watch for sudden drops in free space",
+                        "监控可用空间骤减",
+                        "空き容量の急減を監視",
+                    )
+                    .to_string(),
                     threshold: Some(5.0),
                     window_minutes: Some(60),
                     action_min_age_days: None,
@@ -778,12 +877,31 @@ impl Advice {
                         cpu_advice.push(Advice {
                             id: "load".to_string(),
                             action: AdviceAction::Cpu,
-                            title: format!("{} の負荷を確認", process.owner),
-                            reason: format!(
-                                "{} の CPU 使用率は直近の計測で {:.1}% です。",
-                                process.name, cpu
+                            title: i18n::pick(
+                                format!("Check load from {}", process.owner),
+                                format!("检查 {} 的负载", process.owner),
+                                format!("{} の負荷を確認", process.owner),
                             ),
-                            next: "負荷が続く場合は優先度を下げられます。".to_string(),
+                            reason: i18n::pick(
+                                format!(
+                                    "CPU usage of {} was {:.1}% in the latest measurement.",
+                                    process.name, cpu
+                                ),
+                                format!(
+                                    "{} 的 CPU 使用率在最近一次测量中为 {:.1}%。",
+                                    process.name, cpu
+                                ),
+                                format!(
+                                    "{} の CPU 使用率は直近の計測で {:.1}% です。",
+                                    process.name, cpu
+                                ),
+                            ),
+                            next: i18n::pick(
+                                "If the load continues, you can lower its priority.",
+                                "如果负载持续，可以降低其优先级。",
+                                "負荷が続く場合は優先度を下げられます。",
+                            )
+                            .to_string(),
                             owner: Some(process.owner.clone()),
                             kind: None,
                             item_ids: Vec::new(),
@@ -796,7 +914,12 @@ impl Advice {
                                 target: process.owner.clone(),
                                 owner: None,
                                 action: RuleAction::Throttle,
-                                label: "高負荷を自動制限".to_string(),
+                                label: i18n::pick(
+                                    "Limit high load automatically",
+                                    "自动限制高负载",
+                                    "高負荷を自動制限",
+                                )
+                                .to_string(),
                                 threshold: Some(10.0),
                                 window_minutes: None,
                                 action_min_age_days: None,
@@ -869,11 +992,23 @@ fn pressure_advice(
     };
     let guidance = |owner: &str| -> &'static str {
         if owner == "Simulator" {
-            "不要な端末を終了し、同時起動を減らしてください。"
+            i18n::pick(
+                "Shut down unused devices and reduce how many run at once.",
+                "请关闭不用的设备，减少同时启动的数量。",
+                "不要な端末を終了し、同時起動を減らしてください。",
+            )
         } else if owner == "Google Chrome" {
-            "タスクマネージャーで重いタブや拡張機能を確認してください。"
+            i18n::pick(
+                "Use the task manager to check heavy tabs and extensions.",
+                "请在任务管理器中检查占用较高的标签页和扩展程序。",
+                "タスクマネージャーで重いタブや拡張機能を確認してください。",
+            )
         } else {
-            "作業を保存し、不要なプロセスは終了してください。"
+            i18n::pick(
+                "Save your work and quit unnecessary processes.",
+                "请保存工作，并结束不需要的进程。",
+                "作業を保存し、不要なプロセスは終了してください。",
+            )
         }
     };
     let historical = evidence
@@ -890,22 +1025,48 @@ fn pressure_advice(
             String::new()
         } else {
             let footprint: u64 = rows.iter().map(|row| row.memory).sum();
-            format!(
-                " {} プロセスが {} を使用しています。",
-                rows.len(),
-                number(footprint)
+            i18n::pick(
+                format!(
+                    " {} processes are using {}.",
+                    rows.len(),
+                    number(footprint)
+                ),
+                format!(" {} 个进程正在使用 {}。", rows.len(), number(footprint)),
+                format!(
+                    " {} プロセスが {} を使用しています。",
+                    rows.len(),
+                    number(footprint)
+                ),
             )
         };
         let owner = group.owner.clone();
         return Some(Advice {
             id: "pressure".to_string(),
             action: AdviceAction::Memory,
-            title: format!("{} のメモリ使用量を確認", owner),
-            reason: format!(
-                "警告・危険時の中央値は正常時より {} 高く、最大 {} です。{}",
-                number(diff as u64),
-                number(group.peak),
-                context
+            title: i18n::pick(
+                format!("Check memory use of {}", owner),
+                format!("检查 {} 的内存占用", owner),
+                format!("{} のメモリ使用量を確認", owner),
+            ),
+            reason: i18n::pick(
+                format!(
+                    "The median during warning/critical is {} higher than normal, peaking at {}.{}",
+                    number(diff as u64),
+                    number(group.peak),
+                    context
+                ),
+                format!(
+                    "警告/危险时的中位数比正常时高 {}，峰值为 {}。{}",
+                    number(diff as u64),
+                    number(group.peak),
+                    context
+                ),
+                format!(
+                    "警告・危険時の中央値は正常時より {} 高く、最大 {} です。{}",
+                    number(diff as u64),
+                    number(group.peak),
+                    context
+                ),
             ),
             next: guidance(&owner).to_string(),
             owner: Some(owner.clone()),
@@ -920,7 +1081,12 @@ fn pressure_advice(
                 target: owner,
                 owner: None,
                 action: RuleAction::Notify,
-                label: "メモリ急増を監視".to_string(),
+                label: i18n::pick(
+                    "Watch for memory spikes",
+                    "监控内存激增",
+                    "メモリ急増を監視",
+                )
+                .to_string(),
                 threshold: Some(2.0),
                 window_minutes: Some(30),
                 action_min_age_days: None,
@@ -948,20 +1114,40 @@ fn pressure_advice(
         String::new()
     } else {
         let footprint: u64 = rows.iter().map(|row| row.memory).sum();
-        format!(
-            " {} プロセスが {} を使用しています。",
-            rows.len(),
-            number(footprint)
+        i18n::pick(
+            format!(
+                " {} processes are using {}.",
+                rows.len(),
+                number(footprint)
+            ),
+            format!(" {} 个进程正在使用 {}。", rows.len(), number(footprint)),
+            format!(
+                " {} プロセスが {} を使用しています。",
+                rows.len(),
+                number(footprint)
+            ),
         )
     };
     Some(Advice {
         id: "pressure".to_string(),
         action: AdviceAction::Memory,
-        title: format!("{} のメモリ使用量を確認", owner),
-        reason: format!(
-            "メモリの圧迫が強まり、現在の推定使用量は {} です。{}",
-            number(value),
-            context
+        title: i18n::pick(
+            format!("Check memory use of {}", owner),
+            format!("检查 {} 的内存占用", owner),
+            format!("{} のメモリ使用量を確認", owner),
+        ),
+        reason: i18n::pick(
+            format!(
+                "Memory pressure is increasing; the estimated current usage is {}.{}",
+                number(value),
+                context
+            ),
+            format!("内存压力正在增大，当前估计占用 {}。{}", number(value), context),
+            format!(
+                "メモリの圧迫が強まり、現在の推定使用量は {} です。{}",
+                number(value),
+                context
+            ),
         ),
         next: guidance(&owner).to_string(),
         owner: Some(owner.clone()),
@@ -976,7 +1162,12 @@ fn pressure_advice(
             target: owner,
             owner: None,
             action: RuleAction::Notify,
-            label: "メモリ急増を監視".to_string(),
+            label: i18n::pick(
+                "Watch for memory spikes",
+                "监控内存激增",
+                "メモリ急増を監視",
+            )
+            .to_string(),
             threshold: Some(2.0),
             window_minutes: Some(30),
             action_min_age_days: None,
@@ -1372,9 +1563,11 @@ impl Rule {
                 .collect()
         };
         if ids.len() > 1 {
-            return Err(Failure::new(
+            return Err(Failure::new(i18n::pick(
+                "Could not identify the target uniquely. Select it again from the latest list.",
+                "无法唯一确定目标，请从最新列表重新选择。",
                 "対象を一意に識別できません。最新の一覧から選び直してください。",
-            ));
+            )));
         }
         self.owner_id = ids.into_iter().next();
         Ok(())
@@ -1469,101 +1662,243 @@ impl Rule {
     }
 
     fn storage_subject(&self) -> String {
+        let loc = i18n::locale();
         let mut parts: Vec<String> = Vec::new();
         if let Some(owner) = &self.storage_owner {
             parts.push(owner.clone());
         }
         if !self.target.is_empty() {
-            parts.push(self.target.clone());
+            parts.push(kind_display(&self.target, loc));
         }
         if parts.is_empty() {
-            "スキャン対象".to_string()
+            loc.pick("Scan scope", "扫描范围", "スキャン対象").to_string()
         } else {
-            parts.join(" の ")
+            match loc {
+                crate::i18n::Locale::En => parts.join(" / "),
+                crate::i18n::Locale::Zh => parts.join(" 的 "),
+                crate::i18n::Locale::Ja => parts.join(" の "),
+            }
         }
     }
 
     pub fn trigger_summary(&self) -> String {
         match self.trigger {
-            RuleTrigger::Storage => format!(
-                "{} が {} GiB 以上",
-                self.storage_subject(),
-                format_threshold(self.threshold)
+            RuleTrigger::Storage => i18n::pick(
+                format!(
+                    "{} is at least {} GiB",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "{} 达到 {} GiB 以上",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "{} が {} GiB 以上",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
             ),
-            RuleTrigger::Free => format!(
-                "内蔵ディスクの空きが {} GiB 以下",
-                format_threshold(self.threshold)
+            RuleTrigger::Free => i18n::pick(
+                format!(
+                    "Internal disk free space is {} GiB or less",
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "内置磁盘可用空间不超过 {} GiB",
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "内蔵ディスクの空きが {} GiB 以下",
+                    format_threshold(self.threshold)
+                ),
             ),
-            RuleTrigger::MemoryFree => format!(
-                "メモリの空きが {} GiB 以下で {} 秒継続",
-                format_threshold(self.threshold),
-                self.seconds
+            RuleTrigger::MemoryFree => i18n::pick(
+                format!(
+                    "Free memory is {} GiB or less for {} seconds",
+                    format_threshold(self.threshold),
+                    self.seconds
+                ),
+                format!(
+                    "可用内存不超过 {} GiB 持续 {} 秒",
+                    format_threshold(self.threshold),
+                    self.seconds
+                ),
+                format!(
+                    "メモリの空きが {} GiB 以下で {} 秒継続",
+                    format_threshold(self.threshold),
+                    self.seconds
+                ),
             ),
-            RuleTrigger::Pressure => {
-                format!("メモリの警告・危険が {} 秒継続", self.seconds)
-            }
-            RuleTrigger::Cpu => format!(
-                "{} の CPU 使用率が {}% 以上で {} 秒継続",
-                if self.target.is_empty() {
-                    "全体"
+            RuleTrigger::Pressure => i18n::pick(
+                format!("Memory warning/critical for {} seconds", self.seconds),
+                format!("内存警告或危险状态持续 {} 秒", self.seconds),
+                format!("メモリの警告・危険が {} 秒継続", self.seconds),
+            ),
+            RuleTrigger::Cpu => {
+                let subject = if self.target.is_empty() {
+                    i18n::pick("Overall", "整体", "全体")
                 } else {
                     self.target.as_str()
-                },
-                format_threshold(self.threshold),
-                self.seconds
-            ),
+                };
+                i18n::pick(
+                    format!(
+                        "CPU usage of {} is {}% or more for {} seconds",
+                        subject,
+                        format_threshold(self.threshold),
+                        self.seconds
+                    ),
+                    format!(
+                        "{} 的 CPU 使用率不低于 {}% 持续 {} 秒",
+                        subject,
+                        format_threshold(self.threshold),
+                        self.seconds
+                    ),
+                    format!(
+                        "{} の CPU 使用率が {}% 以上で {} 秒継続",
+                        subject,
+                        format_threshold(self.threshold),
+                        self.seconds
+                    ),
+                )
+            }
             RuleTrigger::MemoryDelta => {
                 let window = self.window_minutes.unwrap_or(0);
                 let subject = if self.target.is_empty() {
-                    "メモリ使用量".to_string()
+                    i18n::pick("memory use", "内存使用量", "メモリ使用量").to_string()
                 } else {
-                    format!("{} のメモリ使用量", self.target)
+                    i18n::pick(
+                        format!("{}'s memory use", self.target),
+                        format!("{} 的内存使用量", self.target),
+                        format!("{} のメモリ使用量", self.target),
+                    )
                 };
-                format!(
-                    "直近{}分で{}が {} GiB 以上増加",
-                    window,
-                    subject,
-                    format_threshold(self.threshold)
+                i18n::pick(
+                    format!(
+                        "{} grows by {} GiB or more in the last {} minutes",
+                        subject,
+                        format_threshold(self.threshold),
+                        window
+                    ),
+                    format!(
+                        "最近 {} 分钟内 {} 增加 {} GiB 以上",
+                        window,
+                        subject,
+                        format_threshold(self.threshold)
+                    ),
+                    format!(
+                        "直近{}分で{}が {} GiB 以上増加",
+                        window,
+                        subject,
+                        format_threshold(self.threshold)
+                    ),
                 )
             }
-            RuleTrigger::FreeDelta => format!(
-                "直近{}分で内蔵ディスクの空きが {} GiB 以上減少",
-                self.window_minutes.unwrap_or(0),
-                format_threshold(self.threshold)
+            RuleTrigger::FreeDelta => i18n::pick(
+                format!(
+                    "Internal disk free space drops by {} GiB or more in the last {} minutes",
+                    format_threshold(self.threshold),
+                    self.window_minutes.unwrap_or(0)
+                ),
+                format!(
+                    "最近 {} 分钟内内置磁盘可用空间减少 {} GiB 以上",
+                    self.window_minutes.unwrap_or(0),
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "直近{}分で内蔵ディスクの空きが {} GiB 以上減少",
+                    self.window_minutes.unwrap_or(0),
+                    format_threshold(self.threshold)
+                ),
             ),
-            RuleTrigger::StorageDelta => format!(
-                "{} が前回のスキャンから {} GiB 以上増加",
-                self.storage_subject(),
-                format_threshold(self.threshold)
+            RuleTrigger::StorageDelta => i18n::pick(
+                format!(
+                    "{} grows by {} GiB or more since the previous scan",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "{} 较上次扫描增加 {} GiB 以上",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
+                format!(
+                    "{} が前回のスキャンから {} GiB 以上増加",
+                    self.storage_subject(),
+                    format_threshold(self.threshold)
+                ),
             ),
             RuleTrigger::Schedule => match self.schedule_kind {
-                Some(ScheduleKind::Daily) => format!(
-                    "毎日 {:02}:{:02}",
-                    self.schedule_hour.unwrap_or(0),
-                    self.schedule_minute.unwrap_or(0)
+                Some(ScheduleKind::Daily) => i18n::pick(
+                    format!(
+                        "Daily at {:02}:{:02}",
+                        self.schedule_hour.unwrap_or(0),
+                        self.schedule_minute.unwrap_or(0)
+                    ),
+                    format!(
+                        "每天 {:02}:{:02}",
+                        self.schedule_hour.unwrap_or(0),
+                        self.schedule_minute.unwrap_or(0)
+                    ),
+                    format!(
+                        "毎日 {:02}:{:02}",
+                        self.schedule_hour.unwrap_or(0),
+                        self.schedule_minute.unwrap_or(0)
+                    ),
                 ),
-                Some(ScheduleKind::Interval) => {
-                    format!("{} 分ごと", self.interval_minutes.unwrap_or(0))
-                }
-                None => "定刻".to_string(),
+                Some(ScheduleKind::Interval) => i18n::pick(
+                    format!("Every {} minutes", self.interval_minutes.unwrap_or(0)),
+                    format!("每 {} 分钟", self.interval_minutes.unwrap_or(0)),
+                    format!("{} 分ごと", self.interval_minutes.unwrap_or(0)),
+                ),
+                None => i18n::pick("Scheduled", "定时", "定刻").to_string(),
             },
         }
     }
 
     pub fn action_summary(&self) -> String {
         match self.action {
-            RuleAction::Notify => "通知".to_string(),
+            RuleAction::Notify => i18n::pick("Notify", "通知", "通知").to_string(),
             RuleAction::Throttle => match self.effective_process_target() {
-                Some((target, _)) => format!("{} の優先度を下げる", target),
-                None => "バックグラウンド優先度を下げる".to_string(),
+                Some((target, _)) => i18n::pick(
+                    format!("Lower priority of {}", target),
+                    format!("降低 {} 的优先级", target),
+                    format!("{} の優先度を下げる", target),
+                ),
+                None => i18n::pick(
+                    "Lower background priority",
+                    "降低后台优先级",
+                    "バックグラウンド優先度を下げる",
+                )
+                .to_string(),
             },
             RuleAction::Quit => match self.effective_process_target() {
-                Some((target, _)) => format!("{} を終了", target),
-                None => "対象アプリを終了".to_string(),
+                Some((target, _)) => i18n::pick(
+                    format!("Quit {}", target),
+                    format!("退出 {}", target),
+                    format!("{} を終了", target),
+                ),
+                None => i18n::pick(
+                    "Quit the target app",
+                    "退出目标应用",
+                    "対象アプリを終了",
+                )
+                .to_string(),
             },
-            RuleAction::Trash => "対象の項目をゴミ箱へ移動".to_string(),
-            RuleAction::Delete => "対象の項目を完全に削除".to_string(),
-            RuleAction::Command => "コードを実行".to_string(),
+            RuleAction::Trash => i18n::pick(
+                "Move target items to the Trash",
+                "将目标项目移到废纸篓",
+                "対象の項目をゴミ箱へ移動",
+            )
+            .to_string(),
+            RuleAction::Delete => i18n::pick(
+                "Permanently delete target items",
+                "永久删除目标项目",
+                "対象の項目を完全に削除",
+            )
+            .to_string(),
+            RuleAction::Command => i18n::pick("Run code", "运行代码", "コードを実行").to_string(),
         }
     }
 
@@ -1813,7 +2148,11 @@ impl RuleEvaluator {
                     .map(|item| item.bytes)
                     .sum();
                 condition = bytes as f64 >= rule.threshold * GIB as f64;
-                value = format!("対象の合計は {} です。", number(bytes));
+                value = i18n::pick(
+                    format!("Total for the target is {}.", number(bytes)),
+                    format!("目标合计为 {}。", number(bytes)),
+                    format!("対象の合計は {} です。", number(bytes)),
+                );
             }
             RuleTrigger::Free => {
                 let Some(sample) = sample else {
@@ -1823,7 +2162,11 @@ impl RuleEvaluator {
                     return None;
                 }
                 condition = sample.free as f64 <= rule.threshold * GIB as f64;
-                value = format!("空き容量は {} です。", number(sample.free));
+                value = i18n::pick(
+                    format!("Free space is {}.", number(sample.free)),
+                    format!("可用空间为 {}。", number(sample.free)),
+                    format!("空き容量は {} です。", number(sample.free)),
+                );
             }
             RuleTrigger::MemoryFree => {
                 let Some(sample) = sample else {
@@ -1831,14 +2174,22 @@ impl RuleEvaluator {
                 };
                 let remaining = sample.physical.saturating_sub(sample.used);
                 condition = remaining as f64 <= rule.threshold * GIB as f64;
-                value = format!("メモリの空きは {} です。", number(remaining));
+                value = i18n::pick(
+                    format!("Free memory is {}.", number(remaining)),
+                    format!("可用内存为 {}。", number(remaining)),
+                    format!("メモリの空きは {} です。", number(remaining)),
+                );
             }
             RuleTrigger::Pressure => {
                 let Some(sample) = sample else {
                     return None;
                 };
                 condition = matches!(sample.pressure, Pressure::Warning | Pressure::Critical);
-                value = format!("現在のスワップは {} です。", number(sample.swap));
+                value = i18n::pick(
+                    format!("Current swap is {}.", number(sample.swap)),
+                    format!("当前交换区为 {}。", number(sample.swap)),
+                    format!("現在のスワップは {} です。", number(sample.swap)),
+                );
             }
             RuleTrigger::Cpu => {
                 let Some(sample) = sample else {
@@ -1858,7 +2209,11 @@ impl RuleEvaluator {
                         .sum()
                 };
                 condition = load >= rule.threshold;
-                value = format!("現在の使用率は {:.1}% です。", load);
+                value = i18n::pick(
+                    format!("Current usage is {:.1}%.", load),
+                    format!("当前使用率为 {:.1}%。", load),
+                    format!("現在の使用率は {:.1}% です。", load),
+                );
             }
             RuleTrigger::MemoryDelta => {
                 let Some(sample) = sample else {
@@ -1889,10 +2244,18 @@ impl RuleEvaluator {
                 }
                 let growth = current.saturating_sub(previous);
                 condition = growth as f64 >= rule.threshold * GIB as f64;
-                value = format!(
-                    "直近{}分でメモリ使用量が {} 増えました。",
-                    window,
-                    number(growth)
+                value = i18n::pick(
+                    format!(
+                        "Memory use grew by {} in the last {} minutes.",
+                        number(growth),
+                        window
+                    ),
+                    format!("最近 {} 分钟内内存使用量增加了 {}。", window, number(growth)),
+                    format!(
+                        "直近{}分でメモリ使用量が {} 増えました。",
+                        window,
+                        number(growth)
+                    ),
                 );
             }
             RuleTrigger::FreeDelta => {
@@ -1910,11 +2273,25 @@ impl RuleEvaluator {
                 };
                 let drop = previous.saturating_sub(sample.free);
                 condition = drop as f64 >= rule.threshold * GIB as f64;
-                value = format!(
-                    "直近{}分で空き容量が {} 減りました。現在の空きは {} です。",
-                    window,
-                    number(drop),
-                    number(sample.free)
+                value = i18n::pick(
+                    format!(
+                        "Free space dropped by {} in the last {} minutes. Current free space is {}.",
+                        number(drop),
+                        window,
+                        number(sample.free)
+                    ),
+                    format!(
+                        "最近 {} 分钟内可用空间减少了 {}。当前可用空间为 {}。",
+                        window,
+                        number(drop),
+                        number(sample.free)
+                    ),
+                    format!(
+                        "直近{}分で空き容量が {} 減りました。現在の空きは {} です。",
+                        window,
+                        number(drop),
+                        number(sample.free)
+                    ),
                 );
             }
             RuleTrigger::StorageDelta => {
@@ -1927,7 +2304,11 @@ impl RuleEvaluator {
                     .map(|item| item.delta.unwrap_or(0).max(0) as u64)
                     .sum();
                 condition = growth as f64 >= rule.threshold * GIB as f64;
-                value = format!("前回のスキャンから {} 増えました。", number(growth));
+                value = i18n::pick(
+                    format!("Grew by {} since the previous scan.", number(growth)),
+                    format!("较上次扫描增加了 {}。", number(growth)),
+                    format!("前回のスキャンから {} 増えました。", number(growth)),
+                );
             }
             RuleTrigger::Schedule => unreachable!(),
         }
@@ -1952,10 +2333,22 @@ impl RuleEvaluator {
                     && fresh_slot
                 {
                     self.slots.insert(rule.id.clone(), scheduled_at);
-                    Some(format!(
-                        "予定時刻（{:02}:{:02}）になりました。",
-                        rule.schedule_hour.unwrap_or(0),
-                        rule.schedule_minute.unwrap_or(0)
+                    Some(i18n::pick(
+                        format!(
+                            "Scheduled time ({:02}:{:02}) has been reached.",
+                            rule.schedule_hour.unwrap_or(0),
+                            rule.schedule_minute.unwrap_or(0)
+                        ),
+                        format!(
+                            "已到预定时间（{:02}:{:02}）。",
+                            rule.schedule_hour.unwrap_or(0),
+                            rule.schedule_minute.unwrap_or(0)
+                        ),
+                        format!(
+                            "予定時刻（{:02}:{:02}）になりました。",
+                            rule.schedule_hour.unwrap_or(0),
+                            rule.schedule_minute.unwrap_or(0)
+                        ),
                     ))
                 } else {
                     None
@@ -1972,7 +2365,11 @@ impl RuleEvaluator {
                 };
                 if at - since >= interval_secs {
                     self.start.remove(&rule.id);
-                    Some(format!("{} 分ごとの予定時刻になりました。", interval))
+                    Some(i18n::pick(
+                        format!("{} minutes have passed; scheduled time reached.", interval),
+                        format!("已到每 {} 分钟的预定时间。", interval),
+                        format!("{} 分ごとの予定時刻になりました。", interval),
+                    ))
                 } else {
                     None
                 }

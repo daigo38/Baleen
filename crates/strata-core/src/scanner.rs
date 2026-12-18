@@ -1,9 +1,11 @@
 use crate::catalog::{artifact, Catalog, Partition};
 use crate::classification::{
-    Classification, Confidence, Entity, LabelSource, Labels, NodeDependencies, ProjectContext,
+    folder_name_only_evidence, known_location_evidence, Classification, Confidence, Entity,
+    LabelSource, Labels, NodeDependencies, ProjectContext,
 };
 use crate::discovery::{ApplicationIndex, Discovery};
 use crate::file_kinds::FileKinds;
+use crate::i18n;
 use crate::local::{
     epoch, home, leaf, parent, physical_directory, safe_path, subpath, LocalStore,
 };
@@ -167,7 +169,11 @@ impl StorageScanner {
                 Classification::resource(
                     Entity::Tool,
                     owner,
-                    "ツールの標準保存先",
+                    i18n::pick(
+                        "Standard tool location",
+                        "工具的默认保存位置",
+                        "ツールの標準保存先",
+                    ),
                     Confidence::Medium,
                 )
             });
@@ -243,7 +249,11 @@ impl StorageScanner {
             let source = Classification::resource(
                 Entity::Folder,
                 path,
-                "アプリケーションフォルダ内の項目",
+                i18n::pick(
+                    "Item in an Applications folder",
+                    "应用程序文件夹中的项目",
+                    "アプリケーションフォルダ内の項目",
+                ),
                 Confidence::Low,
             );
             self.enqueue(
@@ -298,7 +308,11 @@ impl StorageScanner {
                                     "Simulator",
                                     Kind::SIMULATORS,
                                     None,
-                                    Some(format!("端末 {short}")),
+                                    Some(i18n::pick(
+                                        format!("Device {short}"),
+                                        format!("设备 {short}"),
+                                        format!("端末 {short}"),
+                                    )),
                                     None,
                                     false,
                                     None,
@@ -379,14 +393,14 @@ impl StorageScanner {
                         Classification::resource(
                             Entity::Tool,
                             &owner,
-                            "既知の保存先名で判定",
+                            known_location_evidence(),
                             Confidence::Medium,
                         )
                     } else {
                         Classification::resource(
                             Entity::Folder,
                             &path,
-                            "保存先名のみ。アプリとの対応は未確認",
+                            folder_name_only_evidence(),
                             Confidence::Low,
                         )
                     }
@@ -539,7 +553,11 @@ impl StorageScanner {
         let base_source = Classification::resource(
             Entity::Folder,
             path,
-            "選択したフォルダ直下の項目",
+            i18n::pick(
+                "Item directly under the selected folder",
+                "所选文件夹下的直接项目",
+                "選択したフォルダ直下の項目",
+            ),
             Confidence::Medium,
         );
         for name in names {
@@ -584,7 +602,11 @@ impl StorageScanner {
                     let source = Classification::resource(
                         Entity::Folder,
                         &child,
-                        "フォルダ名で集計。プロジェクトの印はありません",
+                        i18n::pick(
+                            "Grouped by folder name; no project markers found",
+                            "按文件夹名称汇总，没有项目标记",
+                            "フォルダ名で集計。プロジェクトの印はありません",
+                        ),
                         Confidence::Low,
                     );
                     self.enqueue(
@@ -656,7 +678,11 @@ impl StorageScanner {
                             tool.owner,
                             tool.kind.clone(),
                             None,
-                            Some(format!("ストア {version}")),
+                            Some(i18n::pick(
+                                format!("Store {version}"),
+                                format!("存储 {version}"),
+                                format!("ストア {version}"),
+                            )),
                             None,
                             false,
                             None,
@@ -814,7 +840,11 @@ impl StorageScanner {
             })
             .collect();
         if self.cancelled() {
-            return Err(Failure::new("スキャンを中止しました。"));
+            return Err(Failure::new(i18n::pick(
+                "Scan canceled.",
+                "已取消扫描。",
+                "スキャンを中止しました。",
+            )));
         }
         for measured in results {
             self.buckets.extend(measured.buckets);
@@ -1133,9 +1163,13 @@ fn measure_job(
                         if let Some((tool, file)) = ctx.manager_for(&entry.name) {
                             if let Some(attr) = attribution.as_mut() {
                                 attr.manager = Some(tool);
-                                attr.evidence.push(format!(
-                                    "{file} と {} から管理ツールを推定",
-                                    entry.name
+                                attr.evidence.push(i18n::pick(
+                                    format!(
+                                        "Inferred package manager from {file} and {}",
+                                        entry.name
+                                    ),
+                                    format!("根据 {file} 和 {} 推断包管理器", entry.name),
+                                    format!("{file} と {} から管理ツールを推定", entry.name),
                                 ));
                                 if attr.confidence == Confidence::High {
                                     attr.confidence = Confidence::Medium;

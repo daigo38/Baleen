@@ -1,29 +1,53 @@
 use crate::app::App;
 use muda::accelerator::{Accelerator, Code, Modifiers, CMD_OR_CTRL};
 use muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use strata_core::i18n;
 use strata_core::number;
 use strata_core::LiveSample;
 use tray_icon::{Icon, TrayIconBuilder};
 
 impl App {
+    pub(crate) fn refresh_language_controls(&mut self) {
+        if self.testing {
+            return;
+        }
+        self.configure_menu();
+        if self.tray.is_some() {
+            self.tray = None;
+        }
+        self.configure_status();
+    }
+
     pub(crate) fn configure_menu(&mut self) {
         if self.testing {
             return;
         }
         let menu = Menu::new();
         let primary = Submenu::new("Strata", true);
-        let about = PredefinedMenuItem::about(Some("Strata について"), None);
-        let check_update = MenuItem::with_id("check-update", "アップデートを確認…", true, None);
+        let about = PredefinedMenuItem::about(
+            Some(i18n::pick("About Strata", "关于 Strata", "Strata について")),
+            None,
+        );
+        let check_update = MenuItem::with_id(
+            "check-update",
+            i18n::pick("Check for Updates…", "检查更新…", "アップデートを確認…"),
+            true,
+            None,
+        );
         let settings = MenuItem::with_id(
             "settings",
-            "設定…",
+            i18n::pick("Settings…", "设置…", "設定…"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::Comma)),
         );
-        let hide = PredefinedMenuItem::hide(Some("Strata を隠す"));
+        let hide = PredefinedMenuItem::hide(Some(i18n::pick(
+            "Hide Strata",
+            "隐藏 Strata",
+            "Strata を隠す",
+        )));
         let quit = MenuItem::with_id(
             "quit",
-            "Strata を終了",
+            i18n::pick("Quit Strata", "退出 Strata", "Strata を終了"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::KeyQ)),
         );
@@ -36,22 +60,22 @@ impl App {
         let _ = primary.append(&quit);
         let _ = menu.append(&primary);
 
-        let file = Submenu::new("ファイル", true);
+        let file = Submenu::new(i18n::pick("File", "文件", "ファイル"), true);
         let rescan = MenuItem::with_id(
             "rescan",
-            "再スキャン",
+            i18n::pick("Rescan", "重新扫描", "再スキャン"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::KeyR)),
         );
         let search = MenuItem::with_id(
             "search",
-            "検索",
+            i18n::pick("Search", "搜索", "検索"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::KeyF)),
         );
         let close = MenuItem::with_id(
             "close",
-            "ウインドウを閉じる",
+            i18n::pick("Close Window", "关闭窗口", "ウインドウを閉じる"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::KeyW)),
         );
@@ -60,12 +84,13 @@ impl App {
         let _ = file.append(&close);
         let _ = menu.append(&file);
 
-        let edit = Submenu::new("編集", true);
-        let undo = PredefinedMenuItem::undo(Some("取り消す"));
-        let cut = PredefinedMenuItem::cut(Some("切り取り"));
-        let copy = PredefinedMenuItem::copy(Some("コピー"));
-        let paste = PredefinedMenuItem::paste(Some("貼り付け"));
-        let select_all = PredefinedMenuItem::select_all(Some("すべて選択"));
+        let edit = Submenu::new(i18n::pick("Edit", "编辑", "編集"), true);
+        let undo = PredefinedMenuItem::undo(Some(i18n::pick("Undo", "撤销", "取り消す")));
+        let cut = PredefinedMenuItem::cut(Some(i18n::pick("Cut", "剪切", "切り取り")));
+        let copy = PredefinedMenuItem::copy(Some(i18n::pick("Copy", "复制", "コピー")));
+        let paste = PredefinedMenuItem::paste(Some(i18n::pick("Paste", "粘贴", "貼り付け")));
+        let select_all =
+            PredefinedMenuItem::select_all(Some(i18n::pick("Select All", "全选", "すべて選択")));
         let _ = edit.append(&undo);
         let _ = edit.append(&cut);
         let _ = edit.append(&copy);
@@ -73,27 +98,25 @@ impl App {
         let _ = edit.append(&select_all);
         let _ = menu.append(&edit);
 
-        let window = Submenu::new("ウインドウ", true);
+        let window = Submenu::new(i18n::pick("Window", "窗口", "ウインドウ"), true);
         let show = MenuItem::with_id(
             "show",
-            "Strata を表示",
+            i18n::pick("Show Strata", "显示 Strata", "Strata を表示"),
             true,
             Some(Accelerator::new(CMD_OR_CTRL, Code::Digit0)),
         );
-        let minimize = PredefinedMenuItem::minimize(Some("しまう"));
-        let zoom = PredefinedMenuItem::zoom(Some("拡大／縮小"));
+        let minimize =
+            PredefinedMenuItem::minimize(Some(i18n::pick("Minimize", "最小化", "しまう")));
+        let zoom = PredefinedMenuItem::zoom(Some(i18n::pick("Zoom", "缩放", "拡大／縮小")));
         let _ = window.append(&show);
         let _ = window.append(&minimize);
         let _ = window.append(&zoom);
         if self.dev_mode {
             let reload = MenuItem::with_id(
                 "reload-ui",
-                "画面を再読み込み",
+                i18n::pick("Reload Interface", "重新加载界面", "画面を再読み込み"),
                 true,
-                Some(Accelerator::new(
-                    CMD_OR_CTRL | Modifiers::SHIFT,
-                    Code::KeyR,
-                )),
+                Some(Accelerator::new(CMD_OR_CTRL | Modifiers::SHIFT, Code::KeyR)),
             );
             let _ = window.append(&PredefinedMenuItem::separator());
             let _ = window.append(&reload);
@@ -130,10 +153,25 @@ impl App {
             return;
         }
         let menu = Menu::new();
-        let show = MenuItem::with_id("show", "Strata を表示", true, None);
-        let rescan = MenuItem::with_id("rescan", "再スキャン", true, None);
-        let settings = MenuItem::with_id("settings", "設定…", true, None);
-        let quit = MenuItem::with_id("quit", "終了", true, None);
+        let show = MenuItem::with_id(
+            "show",
+            i18n::pick("Show Strata", "显示 Strata", "Strata を表示"),
+            true,
+            None,
+        );
+        let rescan = MenuItem::with_id(
+            "rescan",
+            i18n::pick("Rescan", "重新扫描", "再スキャン"),
+            true,
+            None,
+        );
+        let settings = MenuItem::with_id(
+            "settings",
+            i18n::pick("Settings…", "设置…", "設定…"),
+            true,
+            None,
+        );
+        let quit = MenuItem::with_id("quit", i18n::pick("Quit", "退出", "終了"), true, None);
         let _ = menu.append(&show);
         let _ = menu.append(&rescan);
         let _ = menu.append(&settings);
@@ -169,11 +207,25 @@ impl App {
             tray.set_title(Some(format!(" {:.0}%", ram)));
         }
         let cpu = data.cpu.unwrap_or(0.0) as i64;
-        let tooltip = format!(
-            "メモリ {} ・ CPU {}% ・ 空き {}",
-            number(data.used),
-            cpu,
-            number(data.free)
+        let tooltip = i18n::pick(
+            format!(
+                "Memory {} · CPU {}% · Free {}",
+                number(data.used),
+                cpu,
+                number(data.free)
+            ),
+            format!(
+                "内存 {} · CPU {}% · 可用 {}",
+                number(data.used),
+                cpu,
+                number(data.free)
+            ),
+            format!(
+                "メモリ {} ・ CPU {}% ・ 空き {}",
+                number(data.used),
+                cpu,
+                number(data.free)
+            ),
         );
         let _ = tray.set_tooltip(Some(tooltip));
     }
@@ -238,9 +290,7 @@ fn tray_icon_rgba(size: u32) -> Vec<u8> {
             };
             let mut inside_pin = false;
             for center in pin_y {
-                if (py - center).abs() <= pin_thickness / 2.0
-                    && ax >= pin_inner
-                    && ax <= pin_outer
+                if (py - center).abs() <= pin_thickness / 2.0 && ax >= pin_inner && ax <= pin_outer
                 {
                     inside_pin = true;
                 }
@@ -256,4 +306,3 @@ fn tray_icon_rgba(size: u32) -> Vec<u8> {
     }
     rgba
 }
-

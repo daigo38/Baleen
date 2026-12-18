@@ -2,19 +2,25 @@ import type { Metric, Snapshot, ViewState, FilterKey } from "./schema";
 import type { Box, Grid, Segment, Side } from "./model";
 import { count, dimensionNames, format, layout, percent, shorten, tail, total } from "./model";
 import { attrs, badge, esc, icon, ownerIcon, shade } from "./visual";
+import { labelCategory, labelDimensionValue, t } from "./i18n";
 
 const leftColors = ["#526ff9", "#9672e7", "#2fbbbe", "#ec9a40", "#ec7094", "#53b788", "#5894e4", "#a2afc7"];
+function displayLabel(node: Segment) {
+  return node.members ? node.label : labelDimensionValue(node.label);
+}
 function nameFor(node: Segment, axis: FilterKey, all: Segment[]) {
-  if (node.family === "アプリ" && node.family !== node.label) return node.label + "アプリ";
-  if (axis !== "folder" || node.members) return node.label;
-  const parts = node.label.split("/");
-  const same = all.filter((a) => !a.members && a.key !== node.key && tail(a.label) === tail(node.label));
-  if (!same.length) return tail(node.label);
+  const display = displayLabel(node);
+  if (node.family === "アプリ" && display !== labelCategory(node.family))
+    return t("diagram.appGroup", { name: display });
+  if (axis !== "folder" || node.members) return display;
+  const parts = display.split("/");
+  const same = all.filter((a) => !a.members && a.key !== node.key && tail(displayLabel(a)) === tail(display));
+  if (!same.length) return tail(display);
   for (let i = 2; i <= parts.length; i++) {
     const suffix = parts.slice(-i).join("/");
-    if (!same.some((a) => a.label.endsWith("/" + suffix))) return suffix;
+    if (!same.some((a) => displayLabel(a).endsWith("/" + suffix))) return suffix;
   }
-  return node.label;
+  return display;
 }
 export function axisIcon(key: FilterKey, label: string, s: Snapshot, i: number, sz = 24) {
   if (key === "owner" || key === "project" || key === "workspace" || key === "folder")
@@ -23,39 +29,46 @@ export function axisIcon(key: FilterKey, label: string, s: Snapshot, i: number, 
   return badge(label, i, sz > 25 ? 16 : 15);
 }
 export function segmentLabel(node: Segment) {
-  if (!node.members) return node.label;
-  const family = node.family && node.family !== node.label ? node.family + "・" : "";
-  return family + node.label + " " + count(node.members.length) + "件";
+  if (!node.members) return displayLabel(node);
+  const family = node.family ? labelCategory(node.family) : "";
+  return family && family !== node.label
+    ? t("diagram.segmentFamily", { family, label: node.label, count: count(node.members.length) })
+    : t("diagram.segment", { label: node.label, count: count(node.members.length) });
 }
 function tipFor(node: Segment, data: Grid, metric: Metric, home: string) {
   const value = format(node.value, metric);
   if (node.members) {
     const examples = node.members
       .slice(0, 3)
-      .map((k) => shorten(k, home))
-      .join("、");
+      .map((k) => shorten(labelDimensionValue(k), home))
+      .join(t("diagram.listSep"));
     return `${segmentLabel(node)}　${value}　${percent((100 * node.value) / data.sum)}\n${examples}${node.members.length > 3 ? "…" : ""}`;
   }
-  return `${shorten(node.label, home)}　${value}　${percent((node.value / data.sum) * 100)}`;
+  return `${shorten(displayLabel(node), home)}　${value}　${percent((node.value / data.sum) * 100)}`;
 }
 function cellTip(data: Grid, left: number, right: number, metric: Metric, home: string, v: number) {
   const row = data.left[left],
     col = data.right[right];
-  return `${shorten(segmentLabel(row), home)}  →  ${shorten(segmentLabel(col), home)}\n${format(v, metric)}   ·   全体の ${percent((v / data.sum) * 100)}`;
+  return t("diagram.cellTip", {
+    row: shorten(segmentLabel(row), home),
+    col: shorten(segmentLabel(col), home),
+    value: format(v, metric),
+    percent: percent((v / data.sum) * 100),
+  });
 }
 export function viewModes(v: ViewState) {
   const modes = [
-    ["flow", "フロー", "Flow"],
-    ["matrix", "交差表", "Grid2x2"],
-    ["list", "一覧", "List"],
+    ["flow", "diagram.modeFlow", "Flow"],
+    ["matrix", "diagram.modeMatrix", "Grid2x2"],
+    ["list", "diagram.modeList", "List"],
   ] as const;
   const toggles = modes
     .map(
-      ([m, t, n]) =>
-        `<button class="${m === v.mode ? "on" : ""}" aria-pressed="${m === v.mode}" ${attrs("mode", m)}>${icon(n, 15, 1.95)} ${t}</button>`,
+      ([m, title, n]) =>
+        `<button class="${m === v.mode ? "on" : ""}" aria-pressed="${m === v.mode}" ${attrs("mode", m)}>${icon(n, 15, 1.95)} ${esc(t(title))}</button>`,
     )
     .join("");
-  return `<div class="segment" role="group" aria-label="表示形式">${toggles}</div>`;
+  return `<div class="segment" role="group" aria-label="${esc(t("diagram.modeGroupAria"))}">${toggles}</div>`;
 }
 
 function axes(view: ViewState, data: Grid, pager: string, members?: ChartOptions["members"]) {
@@ -64,11 +77,11 @@ function axes(view: ViewState, data: Grid, pager: string, members?: ChartOptions
     const n = total(data[side], (s) => s.members?.length ?? 1);
     const expand =
       members?.side === side
-        ? `<button class="member-mode" ${attrs("member-mode")} data-tip="${axis}を${members.individual ? "分類ごとにまとめる" : "使用量の大きい順に1件ずつ表示"}">${icon(members.individual ? "Layers" : "List", 14)}${members.individual ? "まとめて表示" : "個別に表示"}</button>`
+        ? `<button class="member-mode" ${attrs("member-mode")} data-tip="${esc(t(members.individual ? "diagram.memberTipGroup" : "diagram.memberTipIndividual", { axis }))}">${icon(members.individual ? "Layers" : "List", 14)}${esc(t(members.individual ? "diagram.memberGroup" : "diagram.memberIndividual"))}</button>`
         : "";
     return `<div class="axis-control ${side}">
-      <button ${attrs("axis", side)} aria-label="${side === "left" ? "左" : "右"}の集計軸　${axis}">${axis}${icon("ChevronDown", 14)}</button>
-      ${n > 1 ? `<button class="axis-count" ${attrs("axis-list", side)} aria-label="${axis}の全${count(n)}件を表示" data-tip="${axis}をすべて表示">全 ${count(n)} 件${icon("ChevronRight", 12)}</button>` : ""}
+      <button ${attrs("axis", side)} aria-label="${esc(t("diagram.axisAria", { side: t(side === "left" ? "diagram.left" : "diagram.right"), axis }))}">${esc(axis)}${icon("ChevronDown", 14)}</button>
+      ${n > 1 ? `<button class="axis-count" ${attrs("axis-list", side)} aria-label="${esc(t("diagram.axisListAria", { axis, n: count(n) }))}" data-tip="${esc(t("diagram.axisListTip", { axis }))}">${esc(t("diagram.allCount", { n: count(n) }))}${icon("ChevronRight", 12)}</button>` : ""}
       ${expand}
     </div>`;
   };
@@ -164,7 +177,7 @@ function flow(grid: Grid, snap: Snapshot, view: ViewState, options: ChartOptions
     .sort((a, b) => b.h - a.h);
   return `<div class="flow${f.dense ? " dense" : ""}" style="height:${f.height}px">
       <div class="nodes">${nodes("left", f.left)}</div>
-      <svg class="ribbons" role="group" aria-label="${view.metric === "storage" ? "容量" : "使用量"}の内訳" width="100%" height="${f.height}" viewBox="0 0 1000 ${f.height}" preserveAspectRatio="none">
+      <svg class="ribbons" role="group" aria-label="${esc(t("diagram.breakdownAria", { metric: t(view.metric === "storage" ? "diagram.capacity" : "diagram.usage") }))}" width="100%" height="${f.height}" viewBox="0 0 1000 ${f.height}" preserveAspectRatio="none">
         <defs>${gradients.join("")}</defs>${ribbons.map((r) => r.svg).join("")}
       </svg>
       <div class="nodes">${nodes("right", f.right)}</div>
@@ -187,14 +200,14 @@ export function pageControls(
   if (pages <= 1) return "";
   const button = (forward: boolean) => {
     const next = current + (forward ? 1 : -1);
-    return `<button ${attrs("chart-page", next)} data-axis="${side}" aria-label="${forward ? "次" : "前"}の${name}を表示" ${next < 0 || next >= pages ? "disabled" : ""}>${icon(forward ? "ChevronRight" : "ChevronLeft", 14)}</button>`;
+    return `<button ${attrs("chart-page", next)} data-axis="${side}" aria-label="${esc(t(forward ? "diagram.pageNext" : "diagram.pagePrev", { name }))}" ${next < 0 || next >= pages ? "disabled" : ""}>${icon(forward ? "ChevronRight" : "ChevronLeft", 14)}</button>`;
   };
   const options = Array.from({ length: pages }, (_, i) => {
     const { start, end } = pageRange(length, i, size);
     return `<option value="${i}" ${i === current ? "selected" : ""}>${count(start + 1)}–${count(end)} / ${count(length)}</option>`;
   }).join("");
-  return `<div class="chart-pager ${side}"><b>${name}</b>${button(false)}
-        <select data-page-axis="${side}" aria-label="表示する${name}">${options}</select>${button(true)}</div>`;
+  return `<div class="chart-pager ${side}"><b>${esc(name)}</b>${button(false)}
+        <select data-page-axis="${side}" aria-label="${esc(t("diagram.pageSelectAria", { name }))}">${options}</select>${button(true)}</div>`;
 }
 
 function matrix(data: Grid, snap: Snapshot, view: ViewState, height?: number) {
@@ -208,7 +221,7 @@ function matrix(data: Grid, snap: Snapshot, view: ViewState, height?: number) {
   const controls = (side: Side) =>
     pageControls(
       side,
-      side === "left" ? "行" : "列",
+      t(side === "left" ? "diagram.rows" : "diagram.columns"),
       data[side].length,
       ranges[side],
       side === "left" ? rowCount : columns,
@@ -240,8 +253,8 @@ function matrix(data: Grid, snap: Snapshot, view: ViewState, height?: number) {
   return {
     controls: [controls("left"), controls("right")].filter(Boolean),
     body: `<div class="table-scroll"><table class="matrix${compact ? " compact" : ""}">
-    <thead><tr><th></th>${cols.map((_, i) => `<th scope="col">${header("right", i + ranges.right.start)}</th>`).join("")}<th>${ranges.right.pages > 1 ? "全列合計" : "合計"}</th></tr></thead>
-    <tbody>${body}</tbody><tfoot><tr><th>${ranges.left.pages > 1 ? "全行合計" : "合計"}</th>${cols.map((col) => `<td>${esc(format(col.value, view.metric))}</td>`).join("")}<td>${esc(format(data.sum, view.metric))}</td></tr></tfoot>
+    <thead><tr><th></th>${cols.map((_, i) => `<th scope="col">${header("right", i + ranges.right.start)}</th>`).join("")}<th>${esc(ranges.right.pages > 1 ? t("diagram.allColumns") : t("diagram.total"))}</th></tr></thead>
+    <tbody>${body}</tbody><tfoot><tr><th>${esc(ranges.left.pages > 1 ? t("diagram.allRows") : t("diagram.total"))}</th>${cols.map((col) => `<td>${esc(format(col.value, view.metric))}</td>`).join("")}<td>${esc(format(data.sum, view.metric))}</td></tr></tfoot>
   </table></div>`,
   };
 }

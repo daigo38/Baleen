@@ -26,23 +26,27 @@ import {
   size,
   total,
 } from "./model";
+import { intlLocale, labelDimensionValue, labelKind, labelOwner, t, type MessageKey } from "./i18n";
 
-const pages: Record<Page, [string, Icon]> = {
-  map: ["リソースマップ", "LayoutGrid"],
-  plan: ["最適化プラン", "Sparkles"],
-  rules: ["オートメーション", "ShieldCheck"],
-  history: ["実行履歴", "History"],
-  settings: ["設定", "Settings"],
+const pages: Record<Page, [MessageKey, Icon]> = {
+  map: ["page.map", "LayoutGrid"],
+  plan: ["page.plan", "Sparkles"],
+  rules: ["page.rules", "ShieldCheck"],
+  history: ["page.history", "History"],
+  settings: ["page.settings", "Settings"],
 };
 export function sidebar(s: Snapshot, v: ViewState) {
   const adviceCount = total(Object.values(s.plans), (items) => items.length);
   const enabledRules = s.rules.filter((rule) => rule.enabled).length;
   const link = (p: Page) => {
-    const [title, glyph] = pages[p];
+    const [titleKey, glyph] = pages[p];
+    const title = t(titleKey);
     const active = p === v.page;
     const n = p === "plan" ? adviceCount : p === "rules" ? enabledRules : 0;
-    const label = n ? title + (p === "rules" ? " 有効 " : " 提案 ") + n + " 件" : title;
-    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${label}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${title}</span>${n ? `<span class="counter">${n}</span>` : ""}</button>`;
+    const label = n
+      ? t(p === "rules" ? "dash.rulesAria" : "dash.proposalsAria", { title, n })
+      : title;
+    return `<button class="nav-link ${active ? "on" : ""}" aria-current="${active ? "page" : "false"}" aria-label="${esc(label)}" ${attrs("page", p)}>${icon(glyph, 18, active ? 2.1 : 1.8)}<span>${esc(title)}</span>${n ? `<span class="counter">${n}</span>` : ""}</button>`;
   };
   const pins = defaultPins(s.scan?.items || [], s.settings.pins)
     .map((name) => {
@@ -52,54 +56,55 @@ export function sidebar(s: Snapshot, v: ViewState) {
       );
       const on =
         v.page === "map" && v.metric === "storage" && v.filters.some((f) => f.key === "kind" && f.value === name);
-      return `<button class="pin ${on ? "selected" : ""}" ${attrs("pin", name)} data-tip="${esc(name)}を全体から表示" aria-label="${esc(name)}">${badge(name, 0, 16)}<span class="truncate">${esc(name)}</span><small>${bytes ? size(bytes) : "—"}</small></button>`;
+      const label = labelKind(name);
+      return `<button class="pin ${on ? "selected" : ""}" ${attrs("pin", name)} data-tip="${esc(t("dash.pinTip", { name: label }))}" aria-label="${esc(label)}">${badge(name, 0, 16)}<span class="truncate">${esc(label)}</span><small>${bytes ? size(bytes) : "—"}</small></button>`;
     })
     .join("");
   return `<button class="brand" ${attrs("page", "map")} aria-label="Strata">${logo}<span>Strata</span></button>
     <nav>${link("map")}${link("plan")}${link("rules")}${link("history")}</nav>
-    <div class="favorites"><div class="rail-head"><span>ピン留め</span>${glyphButton("pins", "種類をピン留め", "Plus", undefined, "", 15)}</div><div class="pin-items">${pins}</div></div>
+    <div class="favorites"><div class="rail-head"><span>${t("dash.pinned")}</span>${glyphButton("pins", t("dash.pinKinds"), "Plus", undefined, "", 15)}</div><div class="pin-items">${pins}</div></div>
     <div class="rail-bottom">${link("settings")}
       <div class="machine" data-tip="${esc(s.computer + " · " + s.chip)}">${s.computerIcon?.startsWith("data:image/png;base64,") ? `<img width="36" height="36" alt="" src="${esc(s.computerIcon)}">` : icon("Monitor", 32)}<div class="truncate"><b class="truncate">${esc(s.computer)}</b><small class="truncate">${esc(s.chip)}</small></div></div>
     </div>`;
 }
 export function heading(s: Snapshot, v: ViewState, progress?: Progress) {
-  const title = pages[v.page][0];
+  const title = t(pages[v.page][0]);
   const scan = s.scan;
   let subtitle = "";
   if (v.page === "map" && v.metric === "storage") {
     subtitle = progress
-      ? "スキャン中"
+      ? t("dash.scanning")
       : scan
         ? now() - scan.at < 86400
-          ? fmtTime(scan.at) + " にスキャン"
-          : "前回のスキャンから1日以上"
-        : "初回スキャン";
-  } else if (v.page === "map") subtitle = v.frozen ? "表示を一時停止中" : "計測中";
-  return `<div class="heading">${glyphButton("collapse", "サイドバーを切り替える", "PanelLeft", undefined, "collapse", 18)}<h1>${title}</h1>
+          ? t("dash.scannedAt", { time: fmtTime(scan.at) })
+          : t("dash.scanStale")
+        : t("dash.firstScan");
+  } else if (v.page === "map") subtitle = v.frozen ? t("dash.frozen") : t("dash.measuring");
+  return `<div class="heading">${glyphButton("collapse", t("dash.toggleSidebar"), "PanelLeft", undefined, "collapse", 18)}<h1>${esc(title)}</h1>
     ${subtitle ? `<button class="status" ${attrs(v.metric === "storage" ? "scope" : "freeze")}><i class="dot ${v.frozen && v.metric !== "storage" ? "off" : progress ? "busy" : ""}"></i>${esc(subtitle)}</button>` : ""}</div>
-    <div class="actions">${button("export", "AI に渡す", "Braces", undefined, "", 16)}
+    <div class="actions">${button("export", t("dash.export"), "Braces", undefined, "", 16)}
     ${
       v.page === "plan" && v.planMetric !== "storage" && !progress
-        ? button("page", "オートメーション", "ShieldCheck", "rules")
+        ? button("page", t("dash.automation"), "ShieldCheck", "rules")
         : v.page === "rules"
-          ? button("new-rule", "オートメーションを追加", "Plus", "", "primary")
+          ? button("new-rule", t("dash.addAutomation"), "Plus", "", "primary")
           : v.page === "map" && v.metric !== "storage"
             ? button(
                 "freeze",
-                v.frozen ? "計測に戻る" : "表示を一時停止",
+                v.frozen ? t("dash.resume") : t("dash.pause"),
                 v.frozen ? "Play" : "Pause",
                 undefined,
                 "primary",
               )
             : progress
-              ? button("cancel-scan", "中止", "X")
-              : button("scan", scan ? "再スキャン" : "スキャン", "RefreshCw", undefined, "primary")
+              ? button("cancel-scan", t("dash.abort"), "X")
+              : button("scan", scan ? t("dash.rescan") : t("dash.scan"), "RefreshCw", undefined, "primary")
     }</div>`;
 }
 export function progressBar(p?: Progress) {
   if (!p) return "";
   const pct = Math.round((100 * p.completed) / Math.max(1, p.total));
-  return `<div class="scan-progress">${icon("RefreshCw", 14)}<span class="truncate">${esc(p.location || "スキャン対象を確認中")}</span><span class="progress-track"><i style="width:${pct}%"></i></span><span>${count(p.files)} ファイル</span><strong>${pct}%</strong></div>`;
+  return `<div class="scan-progress">${icon("RefreshCw", 14)}<span class="truncate">${esc(p.location || t("dash.checkingTargets"))}</span><span class="progress-track"><i style="width:${pct}%"></i></span><span>${esc(t("dash.filesCount", { n: count(p.files) }))}</span><strong>${pct}%</strong></div>`;
 }
 function ring(ratio: number) {
   const ticks = 46;
@@ -143,21 +148,23 @@ export function metrics(s: Snapshot, v: ViewState) {
       "storage",
       capacity ? gib(used) : "—",
       "GiB",
-      capacity ? `全 ${size(capacity)} <i>·</i> 空き ${size(free)}` : "内蔵ディスク",
+      capacity
+        ? `${t("dash.total")} ${size(capacity)} <i>·</i> ${t("dash.free")} ${size(free)}`
+        : t("dash.builtinDisk"),
       capacity ? ring(used / capacity) : "",
     ) +
     card(
       "memory",
       gib(live?.used),
       "GiB",
-      `全 ${live ? size(live.physical) : "—"} <i>·</i> <span class="pressure ${chipStatus}">${pressureLabel[chipStatus]}</span>`,
+      `${t("dash.total")} ${live ? size(live.physical) : "—"} <i>·</i> <span class="pressure ${chipStatus}">${pressureLabel[chipStatus]}</span>`,
       live ? ring(live.used / live.physical) : "",
     ) +
     card(
       "cpu",
       live?.cpu == null ? "—" : live.cpu.toFixed(1),
       "%",
-      live?.cores.length ? `${live.cores.length} コア` : "計測中",
+      live?.cores.length ? t("dash.cores", { n: live.cores.length }) : t("dash.measuring"),
       cpuBars(live?.cores || []),
     )
   );
@@ -169,16 +176,17 @@ export function suggestion(s: Snapshot, visible: DataItem[], v: ViewState) {
   if (v.metric !== "storage") {
     const a = s.plans[v.metric][0];
     if (!a) return "";
-    return `<button class="suggestion" ${attrs("page", "plan")}><span class="suggest-icon">${icon("Sparkles", 18)}</span><span><b>${esc(a.title)}</b><p>${esc(a.reason)}</p></span><span class="link">プランを見る ${icon("ArrowRight", 15)}</span></button>`;
+    return `<button class="suggestion" ${attrs("page", "plan")}><span class="suggest-icon">${icon("Sparkles", 18)}</span><span><b>${esc(a.title)}</b><p>${esc(a.reason)}</p></span><span class="link">${esc(t("dash.viewPlan"))} ${icon("ArrowRight", 15)}</span></button>`;
   }
   const kind = v.filters.find((f) => !f.members && f.key === "kind")?.value;
   const owner = v.filters.find((f) => !f.members && f.key === "owner")?.value;
-  const label = [owner, kind].filter(Boolean).join(" の ");
+  const parts = [owner ? labelOwner(owner) : "", kind ? labelKind(kind) : ""].filter(Boolean);
+  const label = parts.length === 2 ? t("dash.ownerKind", { a: parts[0], b: parts[1] }) : parts[0] || "";
   if (!amount && label && !v.filters.some((f) => f.members))
-    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(label)} の容量を監視</b></span><span class="link">オートメーションを作成 ${icon("ArrowRight", 15)}</span></button>`;
+    return `<button class="suggestion" ${attrs("monitor-selection", kind || "")}><span class="suggest-icon">${icon("ShieldCheck", 19)}</span><span><b>${esc(t("dash.monitorCapacity", { label }))}</b></span><span class="link">${esc(t("dash.createAutomation"))} ${icon("ArrowRight", 15)}</span></button>`;
   if (!amount) return "";
-  return `<button class="suggestion" ${attrs("candidates")}><span class="suggest-icon">${icon("Sparkles", 19)}</span><span><b>${s.settings.age}日以上参照・更新がない整理候補</b>
-    <p>${matches.length} 件の再生成できるデータ <i>·</i> ${size(amount)}</p></span><span class="link">候補を確認 ${icon("ArrowRight", 15)}</span></button>`;
+  return `<button class="suggestion" ${attrs("candidates")}><span class="suggest-icon">${icon("Sparkles", 19)}</span><span><b>${esc(t("dash.candidatesTitle", { age: s.settings.age }))}</b>
+    <p>${esc(t("dash.candidatesDetail", { count: matches.length }))} <i>·</i> ${size(amount)}</p></span><span class="link">${esc(t("dash.reviewCandidates"))} ${icon("ArrowRight", 15)}</span></button>`;
 }
 export function trend(s: Snapshot, v: ViewState, recent: Live[]) {
   const live = s.live;
@@ -192,7 +200,7 @@ export function trend(s: Snapshot, v: ViewState, recent: Live[]) {
   const secs = liveOnly ? 60 : v.trend;
   const end = live.at,
     start = end - secs;
-  const focus = filtered ? (liveOnly ? "絞り込み後" : single!.value) : undefined;
+  const focus = filtered ? (liveOnly ? t("dash.afterFilter") : single!.value) : undefined;
   const swap = memory && !filtered && v.swapCurve;
   const filterID =
     single?.id ??
@@ -248,7 +256,7 @@ export function trend(s: Snapshot, v: ViewState, recent: Live[]) {
     focus || swap ? (memory ? GiB : 5) : memory ? live.physical : 100,
     ...points.map((p) => p.y!),
   );
-  const x = (t: number) => Math.round(((t - start) / secs) * 1000);
+  const x = (time: number) => Math.round(((time - start) / secs) * 1000);
   const y = (val: number) => 96 - Math.min(1, val / ceiling) * 91;
   const chunks: Value[][] = [];
   for (const p of points) {
@@ -279,11 +287,18 @@ export function trend(s: Snapshot, v: ViewState, recent: Live[]) {
         .join("")
     : "";
   const max = points.length ? Math.max(...points.map((p) => p.y!)) : 0;
-  const caption = focus ? focus + " の推移" : memory ? (swap ? "スワップの推移" : "メモリ使用量") : "CPU 使用率";
+  const displayFocus = focus ? labelDimensionValue(focus) : undefined;
+  const caption = displayFocus
+    ? t("dash.focusTrend", { focus: displayFocus })
+    : memory
+      ? swap
+        ? t("dash.swapTrend")
+        : t("dash.memoryUsage")
+      : t("dash.cpuUsage");
   const curve =
     memory && !focus
       ? `<div class="segment curves">
-   <button ${attrs("curve", "memory")} class="${!swap ? "on" : ""}">使用量</button><button ${attrs("curve", "swap")} class="${swap ? "on" : ""}">スワップ</button></div>`
+   <button ${attrs("curve", "memory")} class="${!swap ? "on" : ""}">${esc(t("dash.usage"))}</button><button ${attrs("curve", "swap")} class="${swap ? "on" : ""}">${esc(t("dash.swap"))}</button></div>`
       : "";
   const hits = points
     .map((p, i) => {
@@ -291,32 +306,32 @@ export function trend(s: Snapshot, v: ViewState, recent: Live[]) {
         pad = secs === 60 ? 31 : secs === 900 ? 35 : 3;
       const a = Math.max(0, pos - pad, i ? (pos + x(points[i - 1].t)) / 2 : 0);
       const b = Math.min(1000, pos + pad, i + 1 < points.length ? (pos + x(points[i + 1].t)) / 2 : 1000);
-      const time = secs === 60 ? new Date(1000 * p.t).toLocaleTimeString("ja-JP") : fmtTime(p.t);
-      return `<rect x="${a}" y="0" width="${Math.max(0.4, b - a)}" height="100" data-tip="${time}　${esc(format(p.y!, v.metric))}${p.warn ? "　警告・危険" : ""}" fill="transparent"/>`;
+      const time = secs === 60 ? new Date(1000 * p.t).toLocaleTimeString(intlLocale()) : fmtTime(p.t);
+      return `<rect x="${a}" y="0" width="${Math.max(0.4, b - a)}" height="100" data-tip="${esc(time)}　${esc(format(p.y!, v.metric))}${p.warn ? "　" + esc(t("dash.warnLabel")) : ""}" fill="transparent"/>`;
     })
     .join("");
   const nav = (liveOnly ? [60] : [60, 900, 86400])
     .map(
-      (t) =>
-        `<button ${attrs("period", t)} class="${t === secs ? "on" : ""}">${t === 60 ? "1分" : t === 900 ? "15分" : "24時間"}</button>`,
+      (time) =>
+        `<button ${attrs("period", time)} class="${time === secs ? "on" : ""}">${esc(time === 60 ? t("dash.period1m") : time === 900 ? t("dash.period15m") : t("dash.period24h"))}</button>`,
     )
     .join("");
   const bottom = memory
-    ? `圧縮 ${size(live.compressed)} <i>·</i> 固定 ${size(live.wired)} <i>·</i> スワップ ${size(live.swap)}`
-    : `全体の使用率 ${esc(percent(live.cpu))} <i>·</i> 1 コア分は ${esc(percent(100 / Math.max(1, live.cores.length)))}`;
+    ? `${esc(t("dash.compressed"))} ${size(live.compressed)} <i>·</i> ${esc(t("dash.wired"))} ${size(live.wired)} <i>·</i> ${esc(t("dash.swap"))} ${size(live.swap)}`
+    : `${esc(t("dash.totalCpu", { value: percent(live.cpu) }))} <i>·</i> ${esc(t("dash.perCore", { value: percent(100 / Math.max(1, live.cores.length)) }))}`;
   const evidence = s.evidence;
   const high = evidence.warning + evidence.critical,
     n = evidence.normal + high;
   return `<section class="panel trend"><div class="panel-title"><h2 class="truncate">${esc(caption)}</h2>
-    ${points.length ? chip("最大 " + format(max, v.metric)) : ""}${curve}<div class="segment">${nav}</div></div>
+    ${points.length ? chip(t("dash.peak", { value: format(max, v.metric) })) : ""}${curve}<div class="segment">${nav}</div></div>
     <div class="plot-wrap"><div class="plot-scale"><span>${memory ? size(ceiling) : fixed(ceiling) + "%"}</span><span>0</span></div>
     <div class="plot"><svg viewBox="0 0 1000 100" preserveAspectRatio="none" width="100%" height="100%">
       <defs><linearGradient id="plot" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".25"/><stop offset="1" stop-color="${color}" stop-opacity=".015"/></linearGradient></defs>
       ${flags}${chart}${hits}</svg>
-      ${points.length < 2 ? '<div class="plot-wait">計測した時点から表示します</div>' : ""}
-      <div class="ticks"><span>${secs === 60 ? "60秒前" : fmtTime(start)}</span><span>${secs === 60 ? "30秒前" : fmtTime(start + secs / 2)}</span><span>${fmtTime(end)}</span></div>
+      ${points.length < 2 ? `<div class="plot-wait">${esc(t("dash.waitingPlot"))}</div>` : ""}
+      <div class="ticks"><span>${esc(secs === 60 ? t("dash.secsAgo", { n: 60 }) : fmtTime(start))}</span><span>${esc(secs === 60 ? t("dash.secsAgo", { n: 30 }) : fmtTime(start + secs / 2))}</span><span>${fmtTime(end)}</span></div>
     </div></div>
-    <div class="plot-footer"><span>${bottom}</span>${!memory ? `<button class="link" ${attrs("scope")}>個別に計測できた合計 ${esc(percent(total(live.rows, (p) => p.cpu || 0)))} ${icon("Info", 13)}</button>` : n ? `<button class="link" ${attrs("evidence")}><i class="warning-tick"></i>24時間の警告・危険 ${high} / ${n} 回 ${icon("ChevronRight", 14)}</button>` : ""}</div>
+    <div class="plot-footer"><span>${bottom}</span>${!memory ? `<button class="link" ${attrs("scope")}>${esc(t("dash.scopeCpu", { value: percent(total(live.rows, (p) => p.cpu || 0)) }))} ${icon("Info", 13)}</button>` : n ? `<button class="link" ${attrs("evidence")}><i class="warning-tick"></i>${esc(t("dash.warn24", { high, n }))} ${icon("ChevronRight", 14)}</button>` : ""}</div>
   </section>`;
 }
 function isWarn(p: Pick<Point, "pressure">) {

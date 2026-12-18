@@ -1,6 +1,7 @@
 use crate::app_request::is_user_app_path;
 use crate::catalog::Catalog;
 use crate::classification::{Classification, Confidence, Entity};
+use crate::i18n;
 use crate::local::{epoch, home, leaf, parent, safe_path, LocalStore, GIB, MIB};
 use crate::runtime_index::RuntimeIndex;
 use crate::storage::Volume;
@@ -24,10 +25,10 @@ pub enum Pressure {
 impl Pressure {
     pub fn label(&self) -> &'static str {
         match self {
-            Pressure::Normal => "正常",
-            Pressure::Warning => "警告",
-            Pressure::Critical => "危険",
-            Pressure::Unknown => "不明",
+            Pressure::Normal => i18n::pick("Normal", "正常", "正常"),
+            Pressure::Warning => i18n::pick("Warning", "警告", "警告"),
+            Pressure::Critical => i18n::pick("Critical", "危险", "危険"),
+            Pressure::Unknown => i18n::pick("Unknown", "未知", "不明"),
         }
     }
 
@@ -210,20 +211,28 @@ impl SystemProbe {
                     .map(|value| Catalog::app(&leaf(value)))
             })
             .unwrap_or_else(|| Catalog::app(&name));
-        let mut role = "バックグラウンド".to_string();
+        let mut role = i18n::pick("Background", "后台", "バックグラウンド").to_string();
         let mut origin = match &application {
             Some(value) => value.source.clone(),
             None => match &bundle {
                 Some(value) => Classification::resource(
                     Entity::Application,
                     value,
-                    "アプリ内の実行ファイル",
+                    i18n::pick(
+                        "Executable inside an app",
+                        "应用内的可执行文件",
+                        "アプリ内の実行ファイル",
+                    ),
                     Confidence::High,
                 ),
                 None => Classification::resource(
                     Entity::Process,
                     &name,
-                    "実行ファイル名のみ。所属は未確認",
+                    i18n::pick(
+                        "Executable name only; owner unverified",
+                        "仅有可执行文件名，尚未确认所属",
+                        "実行ファイル名のみ。所属は未確認",
+                    ),
                     Confidence::Low,
                 ),
             },
@@ -234,29 +243,37 @@ impl SystemProbe {
         {
             owner = "Simulator".to_string();
             role = if name == "Simulator" {
-                "アプリ本体"
+                i18n::pick("Application", "应用程序", "アプリ本体")
             } else {
-                "仮想端末"
+                i18n::pick("Virtual device", "虚拟设备", "仮想端末")
             }
             .to_string();
             origin = Classification::resource(
                 Entity::Tool,
                 &owner,
-                "シミュレータの実行場所・名称",
+                i18n::pick(
+                    "Simulator location and name",
+                    "模拟器的运行位置与名称",
+                    "シミュレータの実行場所・名称",
+                ),
                 Confidence::High,
             );
         } else if path.contains("/ms-playwright/") {
             owner = "Playwright".to_string();
             role = if name.contains("Renderer") {
-                "レンダラー"
+                i18n::pick("Renderer", "渲染器", "レンダラー")
             } else {
-                "ブラウザ"
+                i18n::pick("Browser", "浏览器", "ブラウザ")
             }
             .to_string();
             origin = Classification::resource(
                 Entity::Tool,
                 &owner,
-                "Playwright のブラウザ保存先",
+                i18n::pick(
+                    "Playwright browser location",
+                    "Playwright 浏览器保存位置",
+                    "Playwright のブラウザ保存先",
+                ),
                 Confidence::High,
             );
         } else if name == "krunkit" || name.starts_with("qemu-system") {
@@ -266,37 +283,52 @@ impl SystemProbe {
                 "QEMU"
             }
             .to_string();
-            role = "仮想マシン".to_string();
+            role = i18n::pick("Virtual machine", "虚拟机", "仮想マシン").to_string();
             origin = Classification::resource(
                 Entity::Tool,
                 &owner,
-                "仮想マシンの実行ファイル名",
+                i18n::pick(
+                    "Virtual machine executable name",
+                    "虚拟机可执行文件名",
+                    "仮想マシンの実行ファイル名",
+                ),
                 Confidence::Medium,
             );
         } else if bundle.is_some() {
             if application.is_some() {
-                origin.evidence.push("アプリ内の実行ファイル".to_string());
+                origin.evidence.push(
+                    i18n::pick(
+                        "Executable inside an app",
+                        "应用内的可执行文件",
+                        "アプリ内の実行ファイル",
+                    )
+                    .to_string(),
+                );
             }
             role = if name.contains("Renderer") || name.contains("WebContent") {
-                "レンダラー"
+                i18n::pick("Renderer", "渲染器", "レンダラー")
             } else if name.contains("GPU") {
                 "GPU"
             } else if name.contains("Helper")
                 || name.contains("crashpad")
                 || path.contains(".xpc/")
             {
-                "ヘルパー"
+                i18n::pick("Helper", "辅助程序", "ヘルパー")
             } else {
-                "アプリ本体"
+                i18n::pick("Application", "应用程序", "アプリ本体")
             }
             .to_string();
         } else if system || !user {
             owner = "macOS".to_string();
-            role = "システム".to_string();
+            role = i18n::pick("System", "系统", "システム").to_string();
             origin = Classification::resource(
                 Entity::System,
                 "macOS",
-                "システムの保存場所または別ユーザーの処理",
+                i18n::pick(
+                    "System location or another user's process",
+                    "系统位置或其他用户的进程",
+                    "システムの保存場所または別ユーザーの処理",
+                ),
                 Confidence::High,
             );
         } else {
@@ -315,9 +347,14 @@ impl SystemProbe {
             if let Some(matched) = &dev {
                 owner = matched.owner.clone();
                 origin = matched.source.clone();
-                origin
-                    .evidence
-                    .push("作業フォルダを含む最も近いプロジェクト".to_string());
+                origin.evidence.push(
+                    i18n::pick(
+                        "Nearest project containing the working folder",
+                        "包含工作文件夹的最近项目",
+                        "作業フォルダを含む最も近いプロジェクト",
+                    )
+                    .to_string(),
+                );
                 if !tool {
                     origin.confidence = Confidence::Medium;
                 }

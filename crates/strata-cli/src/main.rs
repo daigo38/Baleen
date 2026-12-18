@@ -7,7 +7,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use strata_core::{
-    evidence_for, epoch, home, physical_directory, subpath, AppRequest, CapacityHistory,
+    evidence_for, epoch, home, i18n, physical_directory, subpath, AppRequest, CapacityHistory,
     CleanupService, Failure, Inspector, Limit, LiveSample, LocalStore, PlanMetric, ProcessDimension,
     ProcessSelection, Report, ReportAxis, ReportOptions, Rule, RuntimeIndex, SamplePoint, ScanResult,
     Settings, StorageDimension, StorageItem, StorageScanner, SystemProbe, Usage,
@@ -36,7 +36,74 @@ const HELP: &str = concat!(
     "--open は Strata で確認画面を開きます。"
 );
 
-const OPEN_MESSAGE: &str = "Strata の確認画面を開けません。アプリを一度起動してください。";
+const HELP_EN: &str = concat!(
+    "Strata  •  Analyze your Mac's resources locally\n",
+    "\n",
+    "strata report [--plan storage|memory|cpu] [--kind pnpm] [--owner NAME] [--folder PATH] [--limit 30 | --all] [--paths] [--text]\n",
+    "strata report [--workspace NAME] [--manager pnpm] [--purpose DEPENDENCY] [--group-by workspace,manager]\n",
+    "strata scan [same options]\n",
+    "strata live [--pid NUMBER [--open]]\n",
+    "strata live --group-by workspace,role [--limit 30 | --all]\n",
+    "strata inspect ID [--open]\n",
+    "strata review ID [ID …] [--open]\n",
+    "\n",
+    "report reads the saved scan and current load. scan measures the configured scope again.\n",
+    "--folder filters scanned data. --paths includes each path.\n",
+    "--plan limits suggestions in the report to storage, memory, or CPU.\n",
+    "--owner-id filters by group identifier. --group-by takes two attributes.\n",
+    "Attributes are owner, project, workspace, kind, manager, purpose, volume, confidence, regeneration, entity.\n",
+    "You can also group by age, frequency, safety, folder. Filter with --ATTRIBUTE VALUE.\n",
+    "live outputs one second of change per process. Standard output is JSON.\n",
+    "live grouping supports owner, project, workspace, entity, role, manager, confidence.\n",
+    "inspect examines the breakdown of a selected folder. review only rechecks before moving.\n",
+    "--open opens the review screen in Strata."
+);
+
+const HELP_ZH: &str = concat!(
+    "Strata  •  在本地分析 Mac 的资源\n",
+    "\n",
+    "strata report [--plan storage|memory|cpu] [--kind pnpm] [--owner 名称] [--folder 路径] [--limit 30 | --all] [--paths] [--text]\n",
+    "strata report [--workspace 名称] [--manager pnpm] [--purpose 依赖包] [--group-by workspace,manager]\n",
+    "strata scan [相同选项]\n",
+    "strata live [--pid 数值 [--open]]\n",
+    "strata live --group-by workspace,role [--limit 30 | --all]\n",
+    "strata inspect ID [--open]\n",
+    "strata review ID [ID …] [--open]\n",
+    "\n",
+    "report 读取已保存的扫描和当前负载。scan 重新测量设置的范围。\n",
+    "--folder 筛选已扫描的数据。--paths 会包含每个路径。\n",
+    "--plan 将报告中的建议限定为存储、内存或 CPU。\n",
+    "--owner-id 按分组标识符筛选。--group-by 指定两个属性。\n",
+    "属性包括 owner, project, workspace, kind, manager, purpose, volume, confidence, regeneration, entity。\n",
+    "也可以按 age, frequency, safety, folder 汇总。使用 --属性 值 进行筛选。\n",
+    "live 输出每个进程 1 秒内的变化。标准输出为 JSON。\n",
+    "live 的分组支持 owner, project, workspace, entity, role, manager, confidence。\n",
+    "inspect 查看所选文件夹的明细。review 只在移动前重新确认。\n",
+    "--open 在 Strata 中打开确认画面。"
+);
+
+fn help_text() -> &'static str {
+    i18n::pick(HELP_EN, HELP_ZH, HELP)
+}
+
+fn open_message() -> &'static str {
+    i18n::pick(
+        "Cannot open the Strata review screen. Launch the app once first.",
+        "无法打开 Strata 的确认画面。请先启动一次应用。",
+        "Strata の確認画面を開けません。アプリを一度起動してください。",
+    )
+}
+
+fn initialize_locale() {
+    let store = LocalStore::default();
+    let language = store
+        .read::<Settings>("settings")
+        .ok()
+        .flatten()
+        .map(|settings| settings.language)
+        .unwrap_or_else(|| "auto".to_string());
+    strata_core::i18n::set_locale(strata_core::i18n::resolve_locale(&language));
+}
 
 struct Options {
     command: String,
@@ -134,23 +201,35 @@ impl Options {
                 "--paths" => options.paths = true,
                 "--plan" if command == "report" || command == "scan" => {
                     let Some(raw) = iter.next() else {
-                        return Err(Failure::new(
+                        return Err(Failure::new(i18n::pick(
+                            "Specify storage, memory, or cpu for --plan.",
+                            "请为 --plan 指定 storage、memory 或 cpu。",
                             "--plan に storage、memory、cpu のいずれかを指定してください。",
-                        ));
+                        )));
                     };
                     let Some(metric) = PlanMetric::from_raw(raw) else {
-                        return Err(Failure::new(
+                        return Err(Failure::new(i18n::pick(
+                            "Specify storage, memory, or cpu for --plan.",
+                            "请为 --plan 指定 storage、memory 或 cpu。",
                             "--plan に storage、memory、cpu のいずれかを指定してください。",
-                        ));
+                        )));
                     };
                     options.plan = Some(metric);
                 }
                 "--owner-id" if command == "report" || command == "scan" => {
                     let Some(id) = iter.next() else {
-                        return Err(Failure::new("グループの識別子を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a group identifier.",
+                            "请指定分组标识符。",
+                            "グループの識別子を指定してください。",
+                        )));
                     };
                     if !AppRequest::valid_id(id) {
-                        return Err(Failure::new("グループの識別子を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a group identifier.",
+                            "请指定分组标识符。",
+                            "グループの識別子を指定してください。",
+                        )));
                     }
                     options.owner_id = Some(id.clone());
                 }
@@ -160,32 +239,48 @@ impl Options {
                         next.map(|raw| raw.split(',').map(|part| part.to_string()).collect());
                     if command == "live" {
                         let Some(pair) = ProcessDimension::pair(names.as_deref()) else {
-                            return Err(Failure::new(
+                            return Err(Failure::new(i18n::pick(
+                                "Specify two different attributes available for this measurement, separated by a comma. See strata --help.",
+                                "请用逗号分隔指定此测量可用的两个不同属性。可通过 strata --help 查看。",
                                 "この計測に使える異なる2つの属性をコンマで区切ってください。strata --help で確認できます。",
-                            ));
+                            )));
                         };
                         options.process_axes = Some(pair);
                     } else {
                         let Some(pair) = StorageDimension::pair(names.as_deref()) else {
-                            return Err(Failure::new(
+                            return Err(Failure::new(i18n::pick(
+                                "Specify two different attributes available for this measurement, separated by a comma. See strata --help.",
+                                "请用逗号分隔指定此测量可用的两个不同属性。可通过 strata --help 查看。",
                                 "この計測に使える異なる2つの属性をコンマで区切ってください。strata --help で確認できます。",
-                            ));
+                            )));
                         };
                         options.axes = Some(pair);
                     }
                 }
                 "--folder" => {
                     let Some(value) = iter.next() else {
-                        return Err(Failure::new("パスを指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a path.",
+                            "请指定路径。",
+                            "パスを指定してください。",
+                        )));
                     };
                     options.folder = Some(normalize_folder(value));
                 }
                 "--limit" => {
                     let Some(value) = iter.next() else {
-                        return Err(Failure::new("正の件数を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a positive count.",
+                            "请指定正数数量。",
+                            "正の件数を指定してください。",
+                        )));
                     };
                     let Some(number) = value.parse::<isize>().ok().filter(|n| *n > 0) else {
-                        return Err(Failure::new("正の件数を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a positive count.",
+                            "请指定正数数量。",
+                            "正の件数を指定してください。",
+                        )));
                     };
                     options.limit = number as usize;
                 }
@@ -193,10 +288,18 @@ impl Options {
                 "--text" => options.text = true,
                 "--pid" if command == "live" => {
                     let Some(raw) = iter.next() else {
-                        return Err(Failure::new("PID を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a PID.",
+                            "请指定 PID。",
+                            "PID を指定してください。",
+                        )));
                     };
                     let Some(value) = raw.parse::<i32>().ok().filter(|value| *value > 1) else {
-                        return Err(Failure::new("PID を指定してください。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Specify a PID.",
+                            "请指定 PID。",
+                            "PID を指定してください。",
+                        )));
                     };
                     options.pid = Some(value);
                 }
@@ -208,10 +311,18 @@ impl Options {
                         let raw = &arg[2..];
                         if let Some(dimension) = StorageDimension::from_raw(raw) {
                             let Some(value) = iter.next() else {
-                                return Err(Failure::new("絞り込みの値を指定してください。"));
+                                return Err(Failure::new(i18n::pick(
+                                    "Specify a filter value.",
+                                    "请指定筛选值。",
+                                    "絞り込みの値を指定してください。",
+                                )));
                             };
                             if value.is_empty() {
-                                return Err(Failure::new("絞り込みの値を指定してください。"));
+                                return Err(Failure::new(i18n::pick(
+                                    "Specify a filter value.",
+                                    "请指定筛选值。",
+                                    "絞り込みの値を指定してください。",
+                                )));
                             }
                             options.filters.insert(dimension, value.clone());
                             continue;
@@ -220,9 +331,11 @@ impl Options {
                     if (command == "inspect" || command == "review") && AppRequest::valid_id(arg) {
                         options.ids.push(arg.clone());
                     } else {
-                        return Err(Failure::new(
+                        return Err(Failure::new(i18n::pick(
+                            "Check the arguments. Run strata --help to see usage.",
+                            "请检查参数。运行 strata --help 可查看用法。",
                             "引数を確認してください。strata --help で使い方を表示します。",
-                        ));
+                        )));
                     }
                 }
             }
@@ -276,8 +389,8 @@ fn output<T: Serialize>(item: &T) -> Result<(), Failure> {
 fn show(request: AppRequest) -> Result<(), Failure> {
     let url = request
         .url()
-        .ok_or_else(|| Failure::new(OPEN_MESSAGE))?;
-    strata_platform::open_url(&url).map_err(|_| Failure::new(OPEN_MESSAGE))
+        .ok_or_else(|| Failure::new(open_message()))?;
+    strata_platform::open_url(&url).map_err(|_| Failure::new(open_message()))
 }
 
 fn same_label(left: &str, right: &str) -> bool {
@@ -294,7 +407,7 @@ fn run() -> Result<(), Failure> {
     }
     let options = Options::parse()?;
     if matches!(options.command.as_str(), "--help" | "-h" | "help") {
-        println!("{HELP}");
+        println!("{}", help_text());
         return Ok(());
     }
     if matches!(options.command.as_str(), "--version" | "-V") {
@@ -305,15 +418,17 @@ fn run() -> Result<(), Failure> {
         options.command.as_str(),
         "report" | "scan" | "live" | "review" | "inspect"
     ) {
-        return Err(Failure::new(HELP));
+        return Err(Failure::new(help_text()));
     }
     let store = LocalStore::default();
     let mut probe = SystemProbe::new();
     if options.command == "live" {
         if options.process_axes.is_some() && (options.pid.is_some() || options.open) {
-            return Err(Failure::new(
+            return Err(Failure::new(i18n::pick(
+                "Specify --group-by for live separately from --pid or --open.",
+                "live 的 --group-by 请与 --pid 或 --open 分开指定。",
                 "live の --group-by と --pid または --open は別々に指定してください。",
-            ));
+            )));
         }
         let scan_data: Option<ScanResult> = store.read("scan")?;
         let index = RuntimeIndex::new(scan_data.as_ref());
@@ -327,7 +442,11 @@ fn run() -> Result<(), Failure> {
             output(&selection)?;
         } else if let Some(pid) = options.pid {
             let Some(row) = data.rows.iter().find(|row| row.pid == pid) else {
-                return Err(Failure::new("プロセスが見つかりません。"));
+                return Err(Failure::new(i18n::pick(
+                    "Process not found.",
+                    "未找到进程。",
+                    "プロセスが見つかりません。",
+                )));
             };
             output(row)?;
             if options.open {
@@ -335,7 +454,11 @@ fn run() -> Result<(), Failure> {
             }
         } else {
             if options.open {
-                return Err(Failure::new("--open には --pid が必要です。"));
+                return Err(Failure::new(i18n::pick(
+                    "--open requires --pid.",
+                    "--open 需要指定 --pid。",
+                    "--open には --pid が必要です。",
+                )));
             }
             output(&data)?;
         }
@@ -364,14 +487,26 @@ fn run() -> Result<(), Failure> {
         scan = store.read("scan")?;
     }
     let Some(scan) = scan else {
-        return Err(Failure::new("スキャンがまだありません。strata scan を実行してください。"));
+        return Err(Failure::new(i18n::pick(
+            "No scan exists yet. Run strata scan.",
+            "尚无扫描结果。请运行 strata scan。",
+            "スキャンがまだありません。strata scan を実行してください。",
+        )));
     };
     if options.command == "inspect" {
         if options.ids.len() != 1 {
-            return Err(Failure::new("スキャン結果から ID を1件指定してください。"));
+            return Err(Failure::new(i18n::pick(
+                "Specify one ID from the scan results.",
+                "请从扫描结果中指定 1 个 ID。",
+                "スキャン結果から ID を1件指定してください。",
+            )));
         }
         let Some(item) = scan.items.iter().find(|item| item.id == options.ids[0]) else {
-            return Err(Failure::new("スキャン結果から ID を1件指定してください。"));
+            return Err(Failure::new(i18n::pick(
+                "Specify one ID from the scan results.",
+                "请从扫描结果中指定 1 个 ID。",
+                "スキャン結果から ID を1件指定してください。",
+            )));
         };
         if item.identity.map(|identity| identity.is_dir).unwrap_or(false) {
             let contents = Inspector::inspect(item, &[])?;
@@ -393,7 +528,11 @@ fn run() -> Result<(), Failure> {
             .cloned()
             .collect();
         if ids.is_empty() || matches.len() != ids.len() {
-            return Err(Failure::new("最新のスキャン結果から ID を選んでください。"));
+            return Err(Failure::new(i18n::pick(
+                "Select IDs from the latest scan results.",
+                "请从最新扫描结果中选择 ID。",
+                "最新のスキャン結果から ID を選んでください。",
+            )));
         }
         let result = CleanupService::new().review(&matches);
         output(&result)?;
@@ -483,7 +622,11 @@ fn run() -> Result<(), Failure> {
     }
     if options.open {
         let Some(plan) = options.plan else {
-            return Err(Failure::new("--open には --plan が必要です。"));
+            return Err(Failure::new(i18n::pick(
+                "--open requires --plan.",
+                "--open 需要指定 --plan。",
+                "--open には --plan が必要です。",
+            )));
         };
         show(AppRequest::Plan(plan))?;
     }
@@ -491,6 +634,7 @@ fn run() -> Result<(), Failure> {
 }
 
 fn main() {
+    initialize_locale();
     if let Err(error) = run() {
         let _ = writeln!(std::io::stderr(), "{error}");
         std::process::exit(1);

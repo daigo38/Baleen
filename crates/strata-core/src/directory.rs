@@ -1,6 +1,7 @@
 use crate::catalog::Partition;
 use crate::classification::ProjectContext;
 use crate::file_kinds::FileKinds;
+use crate::i18n;
 use crate::local::{epoch, key, safe_path};
 use crate::storage::{InactiveBytes, StorageItem};
 use crate::{FileIdentity, Failure};
@@ -66,7 +67,11 @@ impl Inspector {
     pub fn resolve(item: &StorageItem, components: &[String]) -> Result<String, Failure> {
         let current = FileIdentity::from_path(&item.path);
         if current != item.identity || !safe_path(&item.path) {
-            return Err(Failure::new("場所が変わりました。再スキャンしてください。"));
+            return Err(Failure::new(i18n::pick(
+                "The location changed. Scan again.",
+                "位置已改变，请重新扫描。",
+                "場所が変わりました。再スキャンしてください。",
+            )));
         }
         let mut path = item.path.clone();
         for part in components {
@@ -76,14 +81,26 @@ impl Inspector {
                 || part == ".."
                 || part == "."
             {
-                return Err(Failure::new("不正なフォルダ名です。"));
+                return Err(Failure::new(i18n::pick(
+                    "Invalid folder name.",
+                    "文件夹名称无效。",
+                    "不正なフォルダ名です。",
+                )));
             }
             path = join_path(&path, part);
             let Some(id) = FileIdentity::from_path(&path) else {
-                return Err(Failure::new("同じディスク上の項目を選んでください。"));
+                return Err(Failure::new(i18n::pick(
+                    "Select an item on the same disk.",
+                    "请选择同一磁盘上的项目。",
+                    "同じディスク上の項目を選んでください。",
+                )));
             };
             if id.dev as i64 != item.device || id.is_link {
-                return Err(Failure::new("同じディスク上の項目を選んでください。"));
+                return Err(Failure::new(i18n::pick(
+                    "Select an item on the same disk.",
+                    "请选择同一磁盘上的项目。",
+                    "同じディスク上の項目を選んでください。",
+                )));
             }
         }
         Ok(path)
@@ -103,7 +120,11 @@ impl Inspector {
     ) -> Result<DirectoryContents, Failure> {
         let path = Self::resolve(item, components)?;
         if FileIdentity::from_path(&path).map(|i| i.is_dir) != Some(true) {
-            return Err(Failure::new("フォルダを選んでください。"));
+            return Err(Failure::new(i18n::pick(
+                "Select a folder.",
+                "请选择文件夹。",
+                "フォルダを選んでください。",
+            )));
         }
         let mut walk = Walk::new(epoch());
         let mut names = list_directory_names(&path).map_err(|e| Failure::new(e.to_string()))?;
@@ -112,7 +133,11 @@ impl Inspector {
         let mut kinds = FileKinds::new();
         for (i, name) in names.iter().enumerate() {
             if cancelled() {
-                return Err(Failure::new("内訳の計測を中止しました。"));
+                return Err(Failure::new(i18n::pick(
+                    "Measuring the breakdown was canceled.",
+                    "已中止明细统计。",
+                    "内訳の計測を中止しました。",
+                )));
             }
             let child = join_path(&path, name);
             let Some(id) = FileIdentity::from_path(&child) else {

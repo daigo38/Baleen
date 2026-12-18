@@ -1,4 +1,5 @@
 use crate::classification::{Classification, Confidence, Entity};
+use crate::i18n;
 use crate::live::{RuntimeRow, SystemProbe};
 use crate::local::LocalStore;
 use crate::storage::{Kind, ScanResult};
@@ -223,8 +224,10 @@ impl RuntimeIndex {
                     }
                 }
                 if let Some(tool) = &matched.source.manager {
-                    matched.source.evidence.push(format!(
-                        "プロジェクト内の依存データ・生成物から {tool} と推定"
+                    matched.source.evidence.push(i18n::pick(
+                        format!("Inferred {tool} from dependency data and artifacts in the project"),
+                        format!("根据项目内的依赖数据和生成物推断为 {tool}"),
+                        format!("プロジェクト内の依存データ・生成物から {tool} と推定"),
                     ));
                 }
                 return Some(matched);
@@ -250,9 +253,9 @@ impl RuntimeIndex {
         match self.names.get(name) {
             Some(known) if known != &source.id => {
                 let suffix = if source.entity == Entity::Application {
-                    "アプリ"
+                    i18n::pick("App", "应用", "アプリ")
                 } else {
-                    "プロセス"
+                    i18n::pick("Process", "进程", "プロセス")
                 };
                 format!("{name} · {suffix}")
             }
@@ -303,8 +306,11 @@ impl RuntimeIndex {
                         break;
                     }
                     origin.confidence = Confidence::Medium;
-                    origin.evidence =
-                        vec![format!("親プロセスの所属から推定（PID {}）", parent.pid)];
+                    origin.evidence = vec![i18n::pick(
+                        format!("Inferred from parent process owner (PID {})", parent.pid),
+                        format!("根据父进程的所属推断（PID {}）", parent.pid),
+                        format!("親プロセスの所属から推定（PID {}）", parent.pid),
+                    )];
                     origin.purpose = row.role.clone();
                     rows[index].owner = parent.owner.clone();
                     rows[index].project_name = parent.project_name.clone();

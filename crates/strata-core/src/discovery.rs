@@ -1,5 +1,6 @@
 use crate::catalog::{app, regular_file};
 use crate::classification::{Classification, Confidence, Entity, ProjectContext};
+use crate::i18n;
 use crate::local::{key, leaf, parent, safe_path, subpath};
 use crate::FileIdentity;
 use ahash::AHashMap;
@@ -192,28 +193,28 @@ fn category_label(category: &str) -> Option<&'static str> {
     let label = category.strip_prefix(prefix)?;
     let key = if label.ends_with("-games") { "games" } else { label };
     Some(match key {
-        "developer-tools" => "開発",
-        "productivity" => "仕事効率化",
-        "utilities" => "ユーティリティ",
-        "business" => "ビジネス",
-        "education" => "教育",
-        "entertainment" => "エンタメ",
-        "graphics-design" => "デザイン",
-        "music" => "音楽",
-        "video" => "映像",
-        "photography" => "写真",
-        "social-networking" => "SNS",
-        "games" => "ゲーム",
-        "finance" => "ファイナンス",
-        "reference" => "辞書・資料",
-        "healthcare-fitness" => "健康",
-        "lifestyle" => "ライフスタイル",
-        "books" => "ブック",
-        "travel" => "旅行",
-        "medical" => "メディカル",
-        "news" => "ニュース",
-        "sports" => "スポーツ",
-        "weather" => "天気",
+        "developer-tools" => i18n::pick("Development", "开发", "開発"),
+        "productivity" => i18n::pick("Productivity", "效率", "仕事効率化"),
+        "utilities" => i18n::pick("Utilities", "实用工具", "ユーティリティ"),
+        "business" => i18n::pick("Business", "商务", "ビジネス"),
+        "education" => i18n::pick("Education", "教育", "教育"),
+        "entertainment" => i18n::pick("Entertainment", "娱乐", "エンタメ"),
+        "graphics-design" => i18n::pick("Graphics & Design", "图形与设计", "デザイン"),
+        "music" => i18n::pick("Music", "音乐", "音楽"),
+        "video" => i18n::pick("Video", "视频", "映像"),
+        "photography" => i18n::pick("Photography", "摄影", "写真"),
+        "social-networking" => i18n::pick("Social", "社交", "SNS"),
+        "games" => i18n::pick("Games", "游戏", "ゲーム"),
+        "finance" => i18n::pick("Finance", "财务", "ファイナンス"),
+        "reference" => i18n::pick("Reference", "参考资料", "辞書・資料"),
+        "healthcare-fitness" => i18n::pick("Health & Fitness", "健康健美", "健康"),
+        "lifestyle" => i18n::pick("Lifestyle", "生活", "ライフスタイル"),
+        "books" => i18n::pick("Books", "图书", "ブック"),
+        "travel" => i18n::pick("Travel", "旅行", "旅行"),
+        "medical" => i18n::pick("Medical", "医疗", "メディカル"),
+        "news" => i18n::pick("News", "新闻", "ニュース"),
+        "sports" => i18n::pick("Sports", "体育", "スポーツ"),
+        "weather" => i18n::pick("Weather", "天气", "天気"),
         _ => return None,
     })
 }
@@ -233,8 +234,13 @@ impl ApplicationIndex {
         let owner = app(&file);
         let actual_id = bundle_id.filter(|id| !id.is_empty());
         let reason = match actual_id {
-            Some(id) => format!("アプリの識別子 {id}"),
-            None => "アプリの保存場所".to_string(),
+            Some(id) => crate::classification::app_identifier_evidence(id),
+            None => i18n::pick(
+                "App location",
+                "应用保存位置",
+                "アプリの保存場所",
+            )
+            .to_string(),
         };
         let source_key = actual_id.unwrap_or(path);
         let mut source = Classification::resource(
@@ -289,9 +295,19 @@ impl ApplicationIndex {
             let mut value = first.source.clone();
             let exact = value.id == Classification::identity(Entity::Application, name);
             value.evidence = vec![if exact {
-                "アプリの識別子と保存先が一致".to_string()
+                i18n::pick(
+                    "App identifier and location match",
+                    "应用标识符与保存位置一致",
+                    "アプリの識別子と保存先が一致",
+                )
+                .to_string()
             } else {
-                "インストール済みアプリの名前と保存先が一致".to_string()
+                i18n::pick(
+                    "Installed app name and location match",
+                    "已安装应用的名称与保存位置一致",
+                    "インストール済みアプリの名前と保存先が一致",
+                )
+                .to_string()
             }];
             if !exact {
                 value.confidence = Confidence::Medium;

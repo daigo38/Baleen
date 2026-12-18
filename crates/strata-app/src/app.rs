@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Instant;
+use strata_core::i18n;
 use strata_core::{
     compact, detect_external_storages, epoch, evidence_for, home, Activity, Advice, AppRequest,
     CapacityHistory, DetectedStorage, DirectoryContents, ExternalStorageKind, Failure,
@@ -167,6 +168,7 @@ struct StatePayload {
     update: UpdateState,
     store_path: String,
     guard_available: bool,
+    locale: String,
     settings: Settings,
     rules: Vec<Rule>,
     events: Vec<Activity>,
@@ -397,6 +399,9 @@ impl App {
     }
 
     pub fn setup(&mut self, event_loop: &tao::event_loop::EventLoop<UserEvent>) {
+        if let Ok(Some(saved)) = self.store.read::<Settings>("settings") {
+            i18n::set_locale(i18n::resolve_locale(&saved.language));
+        }
         self.build_window(event_loop);
         if self.exit_code.is_some() {
             return;
@@ -454,7 +459,11 @@ impl App {
         let window = match builder.build(event_loop) {
             Ok(window) => window,
             Err(_) => {
-                self.fatal_view("画面を読み込めませんでした。");
+                self.fatal_view(i18n::pick(
+                    "Could not load the interface.",
+                    "无法加载界面。",
+                    "画面を読み込めませんでした。",
+                ));
                 return;
             }
         };
@@ -531,7 +540,11 @@ impl App {
                 self.ready = false;
             }
             Err(_) => {
-                self.fatal_view("画面を読み込めませんでした。");
+                self.fatal_view(i18n::pick(
+                    "Could not load the interface.",
+                    "无法加载界面。",
+                    "画面を読み込めませんでした。",
+                ));
             }
         }
     }
@@ -578,7 +591,10 @@ impl App {
         if !self.ready || !self.loaded || !self.visible() || self.webview.is_none() {
             return;
         }
-        let packet = Packet { kind, payload: value };
+        let packet = Packet {
+            kind,
+            payload: value,
+        };
         let Ok(mut body) = serde_json::to_string(&packet) else {
             self.store
                 .log("Encoding failed", "error", event_values(kind));
@@ -640,7 +656,7 @@ impl App {
         self.advice = advice;
         let info = strata_platform::computer_info();
         let computer = if info.model.is_empty() {
-            "この Mac".to_string()
+            i18n::pick("This Mac", "这台 Mac", "この Mac").to_string()
         } else {
             info.model.clone()
         };
@@ -653,6 +669,7 @@ impl App {
             update: self.update.clone(),
             store_path: compact(&self.store.state()),
             guard_available: SamplePoint::guard_directory().is_some(),
+            locale: i18n::locale().code().to_string(),
             settings: self.settings.clone(),
             rules: self.rules.clone(),
             events: self.events.clone(),
@@ -665,11 +682,7 @@ impl App {
             },
             scan: if all { self.scan.clone() } else { None },
             live: if all { self.live.clone() } else { None },
-            samples: if all {
-                Some(self.points.clone())
-            } else {
-                None
-            },
+            samples: if all { Some(self.points.clone()) } else { None },
             guard_points: if all {
                 Some(self.guard_points.clone())
             } else {
@@ -724,10 +737,7 @@ impl App {
         if !self.testing {
             self.ensure_agent_running();
             self.configure_status();
-            let stale_index = self
-                .scan
-                .as_ref()
-                .and_then(|scan| scan.index_version)
+            let stale_index = self.scan.as_ref().and_then(|scan| scan.index_version)
                 != Some(ScanResult::CURRENT_INDEX_VERSION);
             if !self.failed_to_load && stale_index {
                 self.start_scan();
@@ -741,6 +751,9 @@ impl App {
 
     pub(crate) fn handle_loaded(&mut self, loaded: Loaded) {
         self.settings = loaded.settings;
+        i18n::set_locale(i18n::resolve_locale(&self.settings.language));
+        self.refresh_language_controls();
+        self.relocalize_update();
         self.last_scan_at = loaded.saved.as_ref().map(|scan| scan.at);
         self.scan = loaded.saved;
         self.scan_version = loaded.scan_version;
@@ -908,7 +921,14 @@ impl App {
 
     pub(crate) fn request_quit(&mut self) {
         if self.acting {
-            self.emit("message", "処理が終わるまでお待ちください。");
+            self.emit(
+                "message",
+                i18n::pick(
+                    "Please wait until the current operation finishes.",
+                    "请等待当前处理完成。",
+                    "処理が終わるまでお待ちください。",
+                ),
+            );
             self.show();
             return;
         }
@@ -964,7 +984,11 @@ impl App {
         };
         if self.acting || self.reviewing || self.failed_to_load {
             self.request = None;
-            self.fail("確認を開始できません。進行中の処理と設定を確認してください。");
+            self.fail(i18n::pick(
+                "Could not start the review. Check the current operations and settings.",
+                "无法开始确认。请检查正在进行的处理与设置。",
+                "確認を開始できません。進行中の処理と設定を確認してください。",
+            ));
             return;
         }
         self.show();
@@ -997,7 +1021,11 @@ impl App {
                     .cloned();
                 match row {
                     Some(row) => self.emit("inspect-process", row),
-                    None => self.fail("対象のプロセスは終了しました。"),
+                    None => self.fail(i18n::pick(
+                        "The target process has exited.",
+                        "目标进程已结束。",
+                        "対象のプロセスは終了しました。",
+                    )),
                 }
                 return;
             }
@@ -1020,7 +1048,11 @@ impl App {
                             .map(|scan| scan.items.iter().any(|item| item.id == id))
                             .unwrap_or(false);
                         if !exists {
-                            self.fail("スキャン結果に項目が見つかりません。");
+                            self.fail(i18n::pick(
+                                "The item was not found in the scan results.",
+                                "在扫描结果中找不到该项目。",
+                                "スキャン結果に項目が見つかりません。",
+                            ));
                             return;
                         }
                         self.emit("inspect-item", id);
@@ -1044,7 +1076,11 @@ impl App {
 
     pub(crate) fn append_to_history(&mut self, event: Activity) -> Result<(), Failure> {
         if self.testing || self.failed_to_load {
-            return Err(Failure::new("実行履歴を保存できません。"));
+            return Err(Failure::new(i18n::pick(
+                "Could not save the activity history.",
+                "无法保存执行历史。",
+                "実行履歴を保存できません。",
+            )));
         }
         let mut next = Vec::with_capacity(self.events.len() + 1);
         next.push(event.clone());
@@ -1089,9 +1125,10 @@ impl App {
         let apps_root = format!("{}/Applications/", home());
         if let Some(scan) = &self.scan {
             for item in &scan.items {
-                if item.kind == strata_core::storage::Kind::APPLICATION && item.path.ends_with(".app") {
-                    if item.path.starts_with("/Applications/")
-                        || item.path.starts_with(&apps_root)
+                if item.kind == strata_core::storage::Kind::APPLICATION
+                    && item.path.ends_with(".app")
+                {
+                    if item.path.starts_with("/Applications/") || item.path.starts_with(&apps_root)
                     {
                         urls.insert(item.owner.clone(), item.path.clone());
                     }
@@ -1132,11 +1169,7 @@ impl App {
         }
         let mut sorted: Vec<(String, u64)> = owners.into_iter().collect();
         sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let mut names: Vec<String> = sorted
-            .into_iter()
-            .take(75)
-            .map(|(name, _)| name)
-            .collect();
+        let mut names: Vec<String> = sorted.into_iter().take(75).map(|(name, _)| name).collect();
         for (owner, _) in live_rows.iter().take(70) {
             if !names.contains(owner) {
                 names.push(owner.clone());
@@ -1174,15 +1207,16 @@ impl App {
                 capacity,
                 version,
             } => self.handle_scan_finished(*result, capacity, version),
-            UserEvent::ScanFailed {
-                cancelled,
-                message,
-            } => {
+            UserEvent::ScanFailed { cancelled, message } => {
                 if cancelled {
                     self.store.log("Scan cancelled", "info", Map::new());
                     self.emit(
                         "message",
-                        "スキャンを中止しました。前回の結果を表示しています。",
+                        i18n::pick(
+                            "Scan cancelled. Showing the previous results.",
+                            "已取消扫描。正在显示上次的结果。",
+                            "スキャンを中止しました。前回の結果を表示しています。",
+                        ),
                     );
                 } else {
                     self.fail(&message);
@@ -1258,7 +1292,11 @@ impl App {
                     self.refresh(false, false, false);
                 }
             }
-            UserEvent::SimulatorActionDone { action, name, result } => {
+            UserEvent::SimulatorActionDone {
+                action,
+                name,
+                result,
+            } => {
                 let _ = (action, name);
                 self.acting = false;
                 match result {
@@ -1306,9 +1344,13 @@ impl App {
             UserEvent::QuitCheck { pid, start, owner } => {
                 let done = !strata_core::ProcessPolicy::valid(pid, start);
                 let message = if done {
-                    "終了を確認しました。"
+                    i18n::pick("Quit confirmed.", "已确认退出。", "終了を確認しました。")
                 } else {
-                    "まだ起動中です。保存画面や実行中の処理を確認してください。"
+                    i18n::pick(
+                        "Still running. Check for save prompts or active operations.",
+                        "仍在运行。请检查保存界面或正在进行的处理。",
+                        "まだ起動中です。保存画面や実行中の処理を確認してください。",
+                    )
                 };
                 self.record(Activity::simple("quit", &owner, message));
                 self.emit("message", format!("{owner} · {message}"));
@@ -1471,4 +1513,3 @@ mod tests {
         assert!(!rules_need_scan_in_background(&[notify, disabled]));
     }
 }
-

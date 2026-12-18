@@ -1,3 +1,4 @@
+use crate::i18n::pick;
 use crate::{
     home_directory, CancelToken, ComputerInfo, ExclusiveLock, PlatformError, RunningAppInfo,
     SpotlightUsage, UtTypeKind, Walk, WalkStats,
@@ -174,8 +175,16 @@ pub(crate) fn display_name(path: &str) -> Option<String> {
 
 pub fn trash_item(path: &str) -> Result<PathBuf, PlatformError> {
     autoreleasepool(|_| unsafe {
-        let url = ns_url_from_path(path)
-            .ok_or_else(|| PlatformError::Message("ゴミ箱へ移動する項目を開けませんでした。".into()))?;
+        let url = ns_url_from_path(path).ok_or_else(|| {
+            PlatformError::Message(
+                pick(
+                    "Could not open the item to move to the Trash.",
+                    "无法打开要移到废纸篓的项目。",
+                    "ゴミ箱へ移動する項目を開けませんでした。",
+                )
+                .into(),
+            )
+        })?;
         let fm: Retained<NSObject> = msg_send![objc2::class!(NSFileManager), defaultManager];
         let mut result: Option<Retained<NSObject>> = None;
         let res: Result<(), Retained<NSObject>> = msg_send![
@@ -188,7 +197,12 @@ pub fn trash_item(path: &str) -> Result<PathBuf, PlatformError> {
             Ok(()) => {
                 let target = result.and_then(|u| url_path(&u)).ok_or_else(|| {
                     PlatformError::Message(
-                        "ゴミ箱内の移動先を取得できませんでした。Finder で確認してください。".into(),
+                        pick(
+                            "Could not determine the destination in the Trash. Check it in Finder.",
+                            "无法获取废纸篓中的移动位置。请在访达中确认。",
+                            "ゴミ箱内の移動先を取得できませんでした。Finder で確認してください。",
+                        )
+                        .into(),
                     )
                 })?;
                 Ok(PathBuf::from(target))
@@ -197,8 +211,14 @@ pub fn trash_item(path: &str) -> Result<PathBuf, PlatformError> {
                 let message = {
                     let desc: Option<Retained<NSObject>> =
                         msg_send![&*err, localizedDescription];
-                    desc.and_then(|d| ns_to_string(&d))
-                        .unwrap_or_else(|| "ゴミ箱に移動できませんでした。".to_string())
+                    desc.and_then(|d| ns_to_string(&d)).unwrap_or_else(|| {
+                        pick(
+                            "Could not move the item to the Trash.",
+                            "无法移到废纸篓。",
+                            "ゴミ箱に移動できませんでした。",
+                        )
+                        .to_string()
+                    })
                 };
                 Err(PlatformError::Message(message))
             }
@@ -207,10 +227,16 @@ pub fn trash_item(path: &str) -> Result<PathBuf, PlatformError> {
 }
 
 pub fn restore_no_overwrite(from: &str, to: &str) -> Result<(), PlatformError> {
-    let from_c = CString::new(from)
-        .map_err(|_| PlatformError::Message("移動元のパスが不正です。".into()))?;
-    let to_c =
-        CString::new(to).map_err(|_| PlatformError::Message("移動先のパスが不正です。".into()))?;
+    let from_c = CString::new(from).map_err(|_| {
+        PlatformError::Message(
+            pick("Invalid source path.", "源路径无效。", "移動元のパスが不正です。").into(),
+        )
+    })?;
+    let to_c = CString::new(to).map_err(|_| {
+        PlatformError::Message(
+            pick("Invalid destination path.", "目标路径无效。", "移動先のパスが不正です。").into(),
+        )
+    })?;
     let rc = unsafe { renamex_np(from_c.as_ptr(), to_c.as_ptr(), RENAME_EXCL) };
     if rc == 0 {
         Ok(())
@@ -242,7 +268,12 @@ pub fn is_background_priority(pid: i32) -> Result<bool, PlatformError> {
     match super::live::bsd_flags(pid) {
         Some(flags) => Ok((flags & PROC_FLAG_EXT_DARWINBG) != 0),
         None => Err(PlatformError::Message(
-            "プロセスの状態を確認できませんでした。".into(),
+            pick(
+                "Could not check the process state.",
+                "无法确认进程状态。",
+                "プロセスの状態を確認できませんでした。",
+            )
+            .into(),
         )),
     }
 }
@@ -367,32 +398,58 @@ pub fn frontmost_app() -> Option<RunningAppInfo> {
 pub fn terminate_app(pid: i32) -> Result<(), PlatformError> {
     autoreleasepool(|_| unsafe {
         if pid <= 1 {
-            return Err(PlatformError::Message("対象のアプリを確認できません。".into()));
+            return Err(PlatformError::Message(
+                pick(
+                    "Could not identify the target app.",
+                    "无法确认目标应用程序。",
+                    "対象のアプリを確認できません。",
+                )
+                .into(),
+            ));
         }
         let Some(application_class) = appkit_class(c"NSRunningApplication") else {
-            return Err(PlatformError::Message("アプリが見つかりません。".into()));
+            return Err(PlatformError::Message(
+                pick("App not found.", "未找到应用程序。", "アプリが見つかりません。").into(),
+            ));
         };
         let app: Option<Retained<NSObject>> = msg_send![
             application_class,
             runningApplicationWithProcessIdentifier: pid
         ];
         let Some(app) = app else {
-            return Err(PlatformError::Message("アプリが見つかりません。".into()));
+            return Err(PlatformError::Message(
+                pick("App not found.", "未找到应用程序。", "アプリが見つかりません。").into(),
+            ));
         };
         let ok: bool = msg_send![&*app, terminate];
         if ok {
             Ok(())
         } else {
             Err(PlatformError::Message(
-                "通常終了を依頼できません。アプリの状態を確認してください。".into(),
+                pick(
+                    "Could not request a normal quit. Check the app's state.",
+                    "无法请求正常退出。请检查应用程序的状态。",
+                    "通常終了を依頼できません。アプリの状態を確認してください。",
+                )
+                .into(),
             ))
         }
     })
 }
 
 pub fn open_url(url: &str) -> Result<(), PlatformError> {
+    let failed = || {
+        PlatformError::Message(
+            pick(
+                "Could not open the URL.",
+                "无法打开 URL。",
+                "URL を開けませんでした。",
+            )
+            .into(),
+        )
+    };
     if url.is_empty() || url.as_bytes().contains(&0) {
-        return Err(PlatformError::Message("URL を開けませんでした。".into()));
+        return Err(failed());
     }
     let status = std::process::Command::new("/usr/bin/open")
         .arg(url)
@@ -404,22 +461,31 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
     if status.success() {
         Ok(())
     } else {
-        Err(PlatformError::Message("URL を開けませんでした。".into()))
+        Err(failed())
     }
 }
 
 pub fn reveal_in_file_manager(path: &str) -> Result<(), PlatformError> {
     autoreleasepool(|_| unsafe {
-        let url = ns_url_from_path(path)
-            .ok_or_else(|| PlatformError::Message("フォルダを開けませんでした。".into()))?;
+        let failed = || {
+            PlatformError::Message(
+                pick(
+                    "Could not open the folder.",
+                    "无法打开文件夹。",
+                    "フォルダを開けませんでした。",
+                )
+                .into(),
+            )
+        };
+        let url = ns_url_from_path(path).ok_or_else(failed)?;
         let Some(workspace_class) = appkit_class(c"NSWorkspace") else {
-            return Err(PlatformError::Message("フォルダを開けませんでした。".into()));
+            return Err(failed());
         };
         let ws: Retained<NSObject> = msg_send![workspace_class, sharedWorkspace];
         let array: Option<Retained<NSObject>> =
             msg_send![objc2::class!(NSArray), arrayWithObject: &*url];
         let Some(array) = array else {
-            return Err(PlatformError::Message("フォルダを開けませんでした。".into()));
+            return Err(failed());
         };
         let _: () = msg_send![&*ws, activateFileViewerSelecting: &*array];
         Ok(())
@@ -645,7 +711,7 @@ pub fn computer_model() -> String {
                 }
             }
         }
-        "この Mac".to_string()
+        pick("This Mac", "这台 Mac", "この Mac").to_string()
     }
 }
 
@@ -730,8 +796,16 @@ pub fn uttype_kind(ext: &str) -> Option<UtTypeKind> {
 // ---- Locking / atomic writes / paths ----
 
 pub fn exclusive_lock(path: &str) -> Result<ExclusiveLock, PlatformError> {
-    let c = CString::new(path)
-        .map_err(|_| PlatformError::Message("ロックの保存先を確認できません。".into()))?;
+    let c = CString::new(path).map_err(|_| {
+        PlatformError::Message(
+            pick(
+                "Could not determine the lock location.",
+                "无法确认锁文件的保存位置。",
+                "ロックの保存先を確認できません。",
+            )
+            .into(),
+        )
+    })?;
     let fd = unsafe {
         libc::open(
             c.as_ptr(),
@@ -753,10 +827,20 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn atomic_write_private(path: &str, data: &[u8]) -> Result<(), PlatformError> {
     let p = std::path::Path::new(path);
+    let invalid_path = || {
+        PlatformError::Message(
+            pick(
+                "Invalid save path.",
+                "保存路径无效。",
+                "保存先のパスが不正です。",
+            )
+            .into(),
+        )
+    };
     let parent = p
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .ok_or_else(|| PlatformError::Message("保存先のパスが不正です。".into()))?;
+        .ok_or_else(invalid_path)?;
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
@@ -764,8 +848,7 @@ pub fn atomic_write_private(path: &str, data: &[u8]) -> Result<(), PlatformError
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp_path = parent.join(format!(".strata-tmp-{pid}-{counter}-{nanos}"));
-    let tmp_c = CString::new(tmp_path.to_string_lossy().as_bytes())
-        .map_err(|_| PlatformError::Message("保存先のパスが不正です。".into()))?;
+    let tmp_c = CString::new(tmp_path.to_string_lossy().as_bytes()).map_err(|_| invalid_path())?;
     let fd = unsafe {
         libc::open(
             tmp_c.as_ptr(),
@@ -811,8 +894,7 @@ pub fn atomic_write_private(path: &str, data: &[u8]) -> Result<(), PlatformError
         unsafe { libc::unlink(tmp_c.as_ptr()) };
         return Err(PlatformError::Io(err));
     }
-    let dest_c = CString::new(path)
-        .map_err(|_| PlatformError::Message("保存先のパスが不正です。".into()))?;
+    let dest_c = CString::new(path).map_err(|_| invalid_path())?;
     let rc = unsafe { libc::rename(tmp_c.as_ptr(), dest_c.as_ptr()) };
     if rc != 0 {
         let err = io::Error::last_os_error();
@@ -839,12 +921,22 @@ pub fn current_uid() -> u32 {
 
 /// Post a user notification through Notification Center using the system script runner.
 pub fn notify(title: &str, body: &str) -> Result<(), PlatformError> {
+    let failed = || {
+        PlatformError::Message(
+            pick(
+                "Could not send the notification.",
+                "无法发送通知。",
+                "通知を送れません。",
+            )
+            .into(),
+        )
+    };
     if title.is_empty()
         || body.is_empty()
         || title.as_bytes().contains(&0)
         || body.as_bytes().contains(&0)
     {
-        return Err(PlatformError::Message("通知を送れません。".into()));
+        return Err(failed());
     }
     let script = "on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run";
     let status = std::process::Command::new("/usr/bin/osascript")
@@ -860,7 +952,7 @@ pub fn notify(title: &str, body: &str) -> Result<(), PlatformError> {
     if status.success() {
         Ok(())
     } else {
-        Err(PlatformError::Message("通知を送れません。".into()))
+        Err(failed())
     }
 }
 

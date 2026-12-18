@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use strata_core::i18n;
 
 pub(crate) const BUNDLE_ID: &str = "jp.co.ai-zen.Strata";
 
@@ -52,19 +53,39 @@ pub struct UpdateState {
 
 impl UpdateState {
     pub(crate) fn idle() -> Self {
-        Self::message(UpdateStatus::Idle, "まだ確認していません。")
+        Self::message(
+            UpdateStatus::Idle,
+            i18n::pick("Not checked yet.", "尚未检查。", "まだ確認していません。"),
+        )
     }
 
     pub(crate) fn unconfigured() -> Self {
-        Self::message(UpdateStatus::Unconfigured, "配布元 URL が未設定です")
+        Self::message(
+            UpdateStatus::Unconfigured,
+            i18n::pick(
+                "Distribution URL is not configured.",
+                "未设置发布地址。",
+                "配布元 URL が未設定です",
+            ),
+        )
     }
 
     pub(crate) fn checking() -> Self {
-        Self::message(UpdateStatus::Checking, "アップデートを確認しています…")
+        Self::message(
+            UpdateStatus::Checking,
+            i18n::pick(
+                "Checking for updates…",
+                "正在检查更新…",
+                "アップデートを確認しています…",
+            ),
+        )
     }
 
     pub(crate) fn up_to_date() -> Self {
-        Self::message(UpdateStatus::UpToDate, "最新版です。")
+        Self::message(
+            UpdateStatus::UpToDate,
+            i18n::pick("You are up to date.", "已是最新版本。", "最新版です。"),
+        )
     }
 
     pub(crate) fn available(manifest: &Manifest) -> Self {
@@ -73,10 +94,7 @@ impl UpdateState {
             version: Some(manifest.version.clone()),
             build: Some(manifest.build),
             notes: (!manifest.notes.trim().is_empty()).then(|| manifest.notes.clone()),
-            message: Some(format!(
-                "新しいバージョン v{} を利用できます。",
-                manifest.version
-            )),
+            message: Some(available_message(&manifest.version)),
         }
     }
 
@@ -86,7 +104,33 @@ impl UpdateState {
             version: Some(manifest.version.clone()),
             build: Some(manifest.build),
             notes: None,
-            message: Some("アップデートをダウンロードしています…".to_string()),
+            message: Some(downloading_message()),
+        }
+    }
+
+    pub(crate) fn relocalized(&self) -> Self {
+        match self.status {
+            UpdateStatus::Idle => Self::idle(),
+            UpdateStatus::Unconfigured => Self::unconfigured(),
+            UpdateStatus::Checking => Self::checking(),
+            UpdateStatus::UpToDate => Self::up_to_date(),
+            UpdateStatus::Available => Self {
+                status: UpdateStatus::Available,
+                version: self.version.clone(),
+                build: self.build,
+                notes: self.notes.clone(),
+                message: Some(available_message(
+                    self.version.as_deref().unwrap_or_default(),
+                )),
+            },
+            UpdateStatus::Downloading => Self {
+                status: UpdateStatus::Downloading,
+                version: self.version.clone(),
+                build: self.build,
+                notes: self.notes.clone(),
+                message: Some(downloading_message()),
+            },
+            UpdateStatus::Error => self.clone(),
         }
     }
 
@@ -103,6 +147,23 @@ impl UpdateState {
             message: Some(message.into()),
         }
     }
+}
+
+fn available_message(version: &str) -> String {
+    i18n::pick(
+        format!("Version v{version} is available."),
+        format!("有可用的新版本 v{version}。"),
+        format!("新しいバージョン v{version} を利用できます。"),
+    )
+}
+
+fn downloading_message() -> String {
+    i18n::pick(
+        "Downloading update…",
+        "正在下载更新…",
+        "アップデートをダウンロードしています…",
+    )
+    .to_string()
 }
 
 pub(crate) enum UpdateEvent {
@@ -152,35 +213,78 @@ pub(crate) fn signed_payload(manifest: &Manifest) -> String {
 }
 
 pub(crate) fn verify_signature(manifest: &Manifest, public_key: &str) -> Result<(), String> {
-    let key_bytes = STANDARD
-        .decode(public_key.trim())
-        .map_err(|_| "更新公開鍵を読み取れません。".to_string())?;
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| "更新公開鍵の形式が正しくありません。".to_string())?;
-    let key = VerifyingKey::from_bytes(&key_array)
-        .map_err(|_| "更新公開鍵の形式が正しくありません。".to_string())?;
-    let signature_bytes = STANDARD
-        .decode(manifest.signature.trim())
-        .map_err(|_| "更新署名を読み取れません。".to_string())?;
-    let signature_array: [u8; 64] = signature_bytes
-        .try_into()
-        .map_err(|_| "更新署名の形式が正しくありません。".to_string())?;
+    let key_bytes = STANDARD.decode(public_key.trim()).map_err(|_| {
+        i18n::pick(
+            "Could not read the update public key.",
+            "无法读取更新公钥。",
+            "更新公開鍵を読み取れません。",
+        )
+        .to_string()
+    })?;
+    let key_array: [u8; 32] = key_bytes.try_into().map_err(|_| {
+        i18n::pick(
+            "The update public key format is invalid.",
+            "更新公钥格式不正确。",
+            "更新公開鍵の形式が正しくありません。",
+        )
+        .to_string()
+    })?;
+    let key = VerifyingKey::from_bytes(&key_array).map_err(|_| {
+        i18n::pick(
+            "The update public key format is invalid.",
+            "更新公钥格式不正确。",
+            "更新公開鍵の形式が正しくありません。",
+        )
+        .to_string()
+    })?;
+    let signature_bytes = STANDARD.decode(manifest.signature.trim()).map_err(|_| {
+        i18n::pick(
+            "Could not read the update signature.",
+            "无法读取更新签名。",
+            "更新署名を読み取れません。",
+        )
+        .to_string()
+    })?;
+    let signature_array: [u8; 64] = signature_bytes.try_into().map_err(|_| {
+        i18n::pick(
+            "The update signature format is invalid.",
+            "更新签名格式不正确。",
+            "更新署名の形式が正しくありません。",
+        )
+        .to_string()
+    })?;
     let signature = Signature::from_bytes(&signature_array);
     key.verify_strict(signed_payload(manifest).as_bytes(), &signature)
-        .map_err(|_| "更新署名を確認できませんでした。".to_string())
+        .map_err(|_| {
+            i18n::pick(
+                "Could not verify the update signature.",
+                "无法验证更新签名。",
+                "更新署名を確認できませんでした。",
+            )
+            .to_string()
+        })
 }
 
 pub(crate) fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
     if manifest.version.trim().is_empty() {
-        return Err("更新情報のバージョンを確認できません。".to_string());
+        return Err(i18n::pick(
+            "Could not verify the update version.",
+            "无法确认更新信息的版本。",
+            "更新情報のバージョンを確認できません。",
+        )
+        .to_string());
     }
     let sha = manifest.sha256.trim();
     if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("更新情報のハッシュを確認できません。".to_string());
+        return Err(i18n::pick(
+            "Could not verify the update hash.",
+            "无法确认更新信息的哈希。",
+            "更新情報のハッシュを確認できません。",
+        )
+        .to_string());
     }
     if manifest.url.trim().is_empty() {
-        return Err("更新ファイルの URL を確認できません。".to_string());
+        return Err(url_error());
     }
     Ok(())
 }
@@ -199,7 +303,12 @@ pub(crate) fn verify_sha256(bytes: &[u8], expected: &str) -> Result<(), String> 
     if sha256_hex(bytes).eq_ignore_ascii_case(expected.trim()) {
         Ok(())
     } else {
-        Err("更新ファイルの検証に失敗しました。".to_string())
+        Err(i18n::pick(
+            "Failed to verify the update file.",
+            "更新文件验证失败。",
+            "更新ファイルの検証に失敗しました。",
+        )
+        .to_string())
     }
 }
 
@@ -322,14 +431,24 @@ pub(crate) fn check_for_update(
 ) -> Result<CheckedUpdate, String> {
     let body = run_curl(
         &["-fsSL", "--max-time", "20", feed],
-        "更新情報を取得できませんでした。",
+        i18n::pick(
+            "Could not fetch update information.",
+            "无法获取更新信息。",
+            "更新情報を取得できませんでした。",
+        ),
     )?;
-    let manifest: Manifest = serde_json::from_slice(&body)
-        .map_err(|_| "更新情報を読み取れませんでした。".to_string())?;
+    let manifest: Manifest = serde_json::from_slice(&body).map_err(|_| {
+        i18n::pick(
+            "Could not read update information.",
+            "无法读取更新信息。",
+            "更新情報を読み取れませんでした。",
+        )
+        .to_string()
+    })?;
     validate_manifest(&manifest)?;
     verify_signature(&manifest, public_key)?;
     if !url_allowed(&manifest.url, dev_config_allowed()) {
-        return Err("更新ファイルの URL を確認できません。".to_string());
+        return Err(url_error());
     }
     if is_newer(&manifest, current_version, current_build) {
         Ok(CheckedUpdate {
@@ -399,13 +518,11 @@ fn create_stage_dir(parent: &Path) -> Result<PathBuf, String> {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => {
-                return Err(
-                    "アップデート用の一時フォルダを作成できませんでした。".to_string(),
-                )
+                return Err(stage_dir_error());
             }
         }
     }
-    Err("アップデート用の一時フォルダを作成できませんでした。".to_string())
+    Err(stage_dir_error())
 }
 
 pub(crate) fn install_update(manifest: &Manifest, public_key: &str) -> Result<(), String> {
@@ -416,7 +533,12 @@ pub(crate) fn install_update(manifest: &Manifest, public_key: &str) -> Result<()
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (manifest, public_key);
-        Err("この環境ではアプリ内アップデートを利用できません。".to_string())
+        Err(i18n::pick(
+            "In-app updates are not available in this environment.",
+            "此环境无法使用应用内更新。",
+            "この環境ではアプリ内アップデートを利用できません。",
+        )
+        .to_string())
     }
 }
 
@@ -424,33 +546,37 @@ pub(crate) fn install_update(manifest: &Manifest, public_key: &str) -> Result<()
 fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), String> {
     validate_manifest(manifest)?;
     if !url_allowed(&manifest.url, dev_config_allowed()) {
-        return Err("更新ファイルの URL を確認できません。".to_string());
+        return Err(url_error());
     }
     verify_signature(manifest, public_key)?;
 
-    let exe = std::env::current_exe()
-        .map_err(|_| "実行中の場所を確認できませんでした。".to_string())?;
-    let target_app = bundle_root().ok_or_else(|| {
-        "インストール済みの Strata.app から実行していないため、アプリ内ではアップデートできません。"
-            .to_string()
+    let exe = std::env::current_exe().map_err(|_| {
+        i18n::pick(
+            "Could not determine the current executable location.",
+            "无法确认正在运行的位置。",
+            "実行中の場所を確認できませんでした。",
+        )
+        .to_string()
     })?;
+    let target_app = bundle_root().ok_or_else(|| not_bundle_error())?;
     if !exe.starts_with(&target_app) {
-        return Err(
-            "インストール済みの Strata.app から実行していないため、アプリ内ではアップデートできません。"
-                .to_string(),
-        );
+        return Err(not_bundle_error());
     }
     if target_app.file_name().and_then(|name| name.to_str()) != Some("Strata.app") {
-        return Err("Strata.app の保存場所を確認できませんでした。".to_string());
+        return Err(app_location_error());
     }
     let parent = target_app
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(|| "Strata.app の保存場所を確認できませんでした。".to_string())?;
+        .ok_or_else(app_location_error)?;
     if !dir_writable(parent) {
         return Err(
-            "Strata.app の保存場所に書き込めないため、アップデートできません。Applications フォルダなど書き込める場所にあることを確認してください。"
-                .to_string(),
+            i18n::pick(
+                "Could not update because the location of Strata.app is not writable. Make sure it is in a writable location such as the Applications folder.",
+                "无法写入 Strata.app 的保存位置，因此无法更新。请确认它位于“应用程序”文件夹等可写入的位置。",
+                "Strata.app の保存場所に書き込めないため、アップデートできません。Applications フォルダなど書き込める場所にあることを確認してください。",
+            )
+            .to_string(),
         );
     }
 
@@ -458,9 +584,7 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
     let mut guard = StageGuard::new(stage.clone());
 
     let zip_path = stage.join("update.zip");
-    let zip_text = zip_path
-        .to_str()
-        .ok_or_else(|| "アップデート用の一時フォルダを作成できませんでした。".to_string())?;
+    let zip_text = zip_path.to_str().ok_or_else(stage_dir_error)?;
     run_curl(
         &[
             "-fsSL",
@@ -470,16 +594,25 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
             zip_text,
             manifest.url.trim(),
         ],
-        "更新ファイルをダウンロードできませんでした。",
+        i18n::pick(
+            "Could not download the update file.",
+            "无法下载更新文件。",
+            "更新ファイルをダウンロードできませんでした。",
+        ),
     )?;
-    let bytes = std::fs::read(&zip_path)
-        .map_err(|_| "更新ファイルを読み込めませんでした。".to_string())?;
+    let bytes = std::fs::read(&zip_path).map_err(|_| {
+        i18n::pick(
+            "Could not read the update file.",
+            "无法读取更新文件。",
+            "更新ファイルを読み込めませんでした。",
+        )
+        .to_string()
+    })?;
     verify_sha256(&bytes, &manifest.sha256)?;
     drop(bytes);
 
     let extract = stage.join("extract");
-    std::fs::create_dir_all(&extract)
-        .map_err(|_| "アップデート用の一時フォルダを作成できませんでした。".to_string())?;
+    std::fs::create_dir_all(&extract).map_err(|_| stage_dir_error())?;
     let extracted = Command::new("/usr/bin/ditto")
         .arg("-x")
         .arg("-k")
@@ -492,17 +625,34 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
         .map(|status| status.success())
         .unwrap_or(false);
     if !extracted {
-        return Err("アップデートファイルを展開できませんでした。".to_string());
+        return Err(i18n::pick(
+            "Could not extract the update file.",
+            "无法解压更新文件。",
+            "アップデートファイルを展開できませんでした。",
+        )
+        .to_string());
     }
     let staged_app = extract.join("Strata.app");
     if !staged_app.is_dir() {
-        return Err("アップデートファイルの構成が正しくありません。".to_string());
+        return Err(i18n::pick(
+            "The update file structure is invalid.",
+            "更新文件结构不正确。",
+            "アップデートファイルの構成が正しくありません。",
+        )
+        .to_string());
     }
 
-    let staged_bundle_id =
-        plist_string_at(&staged_app.join("Contents").join("Info.plist"), "CFBundleIdentifier");
+    let staged_bundle_id = plist_string_at(
+        &staged_app.join("Contents").join("Info.plist"),
+        "CFBundleIdentifier",
+    );
     if staged_bundle_id.as_deref() != Some(BUNDLE_ID) {
-        return Err("アップデート先のアプリを確認できませんでした。".to_string());
+        return Err(i18n::pick(
+            "Could not verify the target app for the update.",
+            "无法确认要更新的目标应用。",
+            "アップデート先のアプリを確認できませんでした。",
+        )
+        .to_string());
     }
     let signed = Command::new("/usr/bin/codesign")
         .arg("--verify")
@@ -516,7 +666,12 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
         .map(|status| status.success())
         .unwrap_or(false);
     if !signed {
-        return Err("アップデートアプリの署名を確認できませんでした。".to_string());
+        return Err(i18n::pick(
+            "Could not verify the signature of the update app.",
+            "无法确认更新应用的签名。",
+            "アップデートアプリの署名を確認できませんでした。",
+        )
+        .to_string());
     }
     let self_test = Command::new(staged_app.join("Contents").join("MacOS").join("Strata"))
         .arg("--self-test")
@@ -527,12 +682,16 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
         .map(|status| status.success())
         .unwrap_or(false);
     if !self_test {
-        return Err("アップデートアプリの起動確認に失敗しました。".to_string());
+        return Err(i18n::pick(
+            "The update app failed its startup check.",
+            "更新应用启动检查失败。",
+            "アップデートアプリの起動確認に失敗しました。",
+        )
+        .to_string());
     }
 
     let script_path = stage.join("update.sh");
-    std::fs::write(&script_path, UPDATE_SCRIPT)
-        .map_err(|_| "アップデートの準備を開始できませんでした。".to_string())?;
+    std::fs::write(&script_path, UPDATE_SCRIPT).map_err(|_| prepare_error())?;
     let mut command = Command::new("/bin/sh");
     command
         .arg(&script_path)
@@ -552,7 +711,7 @@ fn install_update_macos(manifest: &Manifest, public_key: &str) -> Result<(), Str
             guard.disarm();
             Ok(())
         }
-        Err(_) => Err("アップデートの準備を開始できませんでした。".to_string()),
+        Err(_) => Err(prepare_error()),
     }
 }
 
@@ -610,7 +769,69 @@ fi
 /bin/rm -rf -- "$STAGE"
 "#;
 
+fn url_error() -> String {
+    i18n::pick(
+        "Could not verify the update file URL.",
+        "无法确认更新文件的 URL。",
+        "更新ファイルの URL を確認できません。",
+    )
+    .to_string()
+}
+
+fn stage_dir_error() -> String {
+    i18n::pick(
+        "Could not create a temporary folder for the update.",
+        "无法为更新创建临时文件夹。",
+        "アップデート用の一時フォルダを作成できませんでした。",
+    )
+    .to_string()
+}
+
+fn not_bundle_error() -> String {
+    i18n::pick(
+        "In-app updates require running from an installed Strata.app.",
+        "由于不是从已安装的 Strata.app 运行，因此无法在应用内更新。",
+        "インストール済みの Strata.app から実行していないため、アプリ内ではアップデートできません。",
+    )
+    .to_string()
+}
+
+fn app_location_error() -> String {
+    i18n::pick(
+        "Could not determine the location of Strata.app.",
+        "无法确认 Strata.app 的位置。",
+        "Strata.app の保存場所を確認できませんでした。",
+    )
+    .to_string()
+}
+
+fn prepare_error() -> String {
+    i18n::pick(
+        "Could not start preparing the update.",
+        "无法开始准备更新。",
+        "アップデートの準備を開始できませんでした。",
+    )
+    .to_string()
+}
+
+fn missing_key_error() -> String {
+    i18n::pick(
+        "The update public key is not configured.",
+        "未设置更新公钥。",
+        "更新公開鍵が設定されていません。",
+    )
+    .to_string()
+}
+
 impl App {
+    pub(crate) fn relocalize_update(&mut self) {
+        let next = self.update.relocalized();
+        if next != self.update {
+            self.update = next;
+            self.emit("update", self.update.clone());
+        }
+    }
+
     pub(crate) fn start_update_check(&mut self) {
         if self.update_busy {
             return;
@@ -622,12 +843,16 @@ impl App {
         };
         if !url_allowed(&feed, dev_config_allowed()) {
             self.update_manifest = None;
-            self.set_update_state(UpdateState::error("更新元の URL を確認できません。"));
+            self.set_update_state(UpdateState::error(i18n::pick(
+                "Could not verify the update source URL.",
+                "无法确认更新来源的 URL。",
+                "更新元の URL を確認できません。",
+            )));
             return;
         }
         let Some(key) = public_key() else {
             self.update_manifest = None;
-            self.set_update_state(UpdateState::error("更新公開鍵が設定されていません。"));
+            self.set_update_state(UpdateState::error(missing_key_error()));
             return;
         };
         self.update_busy = true;
@@ -647,21 +872,34 @@ impl App {
             return;
         }
         if self.acting {
-            self.emit("message", "別の処理が完了してからお試しください。");
+            self.emit(
+                "message",
+                i18n::pick(
+                    "Try again after the current operation finishes.",
+                    "请在另一项处理完成后再试。",
+                    "別の処理が完了してからお試しください。",
+                ),
+            );
             return;
         }
         if self.testing {
-            self.set_update_state(UpdateState::error("この環境ではアップデートを実行できません。"));
+            self.set_update_state(UpdateState::error(i18n::pick(
+                "Updates cannot be run in this environment.",
+                "此环境无法执行更新。",
+                "この環境ではアップデートを実行できません。",
+            )));
             return;
         }
         let Some(manifest) = self.update_manifest.clone() else {
-            self.set_update_state(UpdateState::error(
+            self.set_update_state(UpdateState::error(i18n::pick(
+                "There is no checked update. Check for updates first.",
+                "没有已确认的更新。请先检查更新。",
                 "確認済みのアップデートがありません。アップデートを確認してください。",
-            ));
+            )));
             return;
         };
         let Some(key) = public_key() else {
-            self.set_update_state(UpdateState::error("更新公開鍵が設定されていません。"));
+            self.set_update_state(UpdateState::error(missing_key_error()));
             return;
         };
         self.update_busy = true;
@@ -730,8 +968,7 @@ mod tests {
             pub_date: "2026-12-18T00:00:00Z".to_string(),
             notes: "Release notes".to_string(),
             url: "https://example.com/Strata-1.2.3-macos.zip".to_string(),
-            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-                .to_string(),
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_string(),
             signature: String::new(),
         }
     }

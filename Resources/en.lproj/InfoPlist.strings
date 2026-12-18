@@ -1,0 +1,4 @@
+"NSRemovableVolumesUsageDescription" = "Measures the capacity and last access time of the selected external disk.";
+"NSDownloadsFolderUsageDescription" = "Measures the capacity and last access time of the selected Downloads folder.";
+"NSDocumentsFolderUsageDescription" = "Measures the capacity and last access time of the selected Documents folder.";
+"NSDesktopFolderUsageDescription" = "Measures the capacity and last access time of the selected Desktop.";

@@ -12,26 +12,27 @@ import {
   ownerIcon,
 } from "./visual";
 import { count, format, percent, size, total } from "./model";
+import { labelOwner, t, type MessageKey } from "./i18n";
 
 export const planMetrics: Metric[] = ["storage", "memory", "cpu"];
 
-const signalLabels: Record<string, string> = {
-  growth: "増加を検知",
-  surge: "急増を検知",
-  "stale-hoard": "古いデータの蓄積",
-  "package-store": "パッケージキャッシュ",
-  simulators: "シミュレータ",
-  churn: "繰り返し再生成",
-  orphan: "孤立データ",
-  "unused-app": "未使用アプリ",
-  "memory-leak": "メモリの増加傾向",
-  "pressure-spike": "圧迫直前の急増",
-  "idle-memory": "メモリ保持",
-  "background-cpu": "背景のCPU使用",
-  offload: "外付け退避",
-  "cloud-offload": "クラウド化",
-  "shared-store": "共有ストア化",
-  playbook: "軽量化レシピ",
+const signalLabels: Record<string, MessageKey> = {
+  growth: "signal.growth",
+  surge: "signal.surge",
+  "stale-hoard": "signal.staleHoard",
+  "package-store": "signal.packageStore",
+  simulators: "signal.simulators",
+  churn: "signal.churn",
+  orphan: "signal.orphan",
+  "unused-app": "signal.unusedApp",
+  "memory-leak": "signal.memoryLeak",
+  "pressure-spike": "signal.pressureSpike",
+  "idle-memory": "signal.idleMemory",
+  "background-cpu": "signal.backgroundCpu",
+  offload: "signal.offload",
+  "cloud-offload": "signal.cloudOffload",
+  "shared-store": "signal.sharedStore",
+  playbook: "signal.playbook",
 };
 
 export function trashableItems(a: Advice, s: Snapshot) {
@@ -75,10 +76,10 @@ function adviceButtons(a: Advice, s: Snapshot) {
     ? button(
         "advice",
         type === "free"
-          ? "推移を見る"
+          ? t("plan.adviceTrace")
           : type === "memory" || type === "cpu"
-            ? "プロセスを確認"
-            : "対象を確認",
+            ? t("plan.adviceProcess")
+            : t("plan.adviceInspect"),
         "ArrowUpRight",
         a.id,
         "",
@@ -86,19 +87,19 @@ function adviceButtons(a: Advice, s: Snapshot) {
     : "";
   const trash =
     (type === "storage" || type === "inspect") && trashableItems(a, s).length > 0
-      ? button("advice-trash", "ゴミ箱へ移動", "Trash2", a.id, "soft red")
+      ? button("advice-trash", t("plan.trash"), "Trash2", a.id, "soft red")
       : "";
   const offload =
     offloadableItems(a, s).length > 0
-      ? button("advice-offload", "外部ストレージに退避", "HardDrive", a.id, "soft violet")
+      ? button("advice-offload", t("plan.offload"), "HardDrive", a.id, "soft violet")
       : "";
   const lower =
     type === "cpu" && adviceProcessRow(a, s, true)
-      ? button("advice-lower", "優先度を下げる", "Gauge", a.id, "soft orange")
+      ? button("advice-lower", t("plan.lower"), "Gauge", a.id, "soft orange")
       : "";
   const quit =
     (type === "memory" || type === "cpu") && adviceProcessRow(a, s, false)
-      ? button("advice-quit", "通常終了", "Power", a.id, "soft red")
+      ? button("advice-quit", t("plan.quit"), "Power", a.id, "soft red")
       : "";
   return [inspect, trash, offload, lower, quit].filter(Boolean).join("");
 }
@@ -116,7 +117,7 @@ function playbookMeta(a: Advice) {
 
 function suggestion(a: Advice, s: Snapshot) {
   const type = a.type;
-  const label = a.signal ? signalLabels[a.signal] || "" : "";
+  const label = a.signal && signalLabels[a.signal] ? t(signalLabels[a.signal]) : "";
   const kind = type === "storage" || type === "inspect" ? a.kind : "";
   const emblem =
     type === "free"
@@ -133,12 +134,12 @@ function suggestion(a: Advice, s: Snapshot) {
           .sort((left, right) => right.bytes - left.bytes || left.name.localeCompare(right.name))
           .map((dev) => {
             const flags =
-              (dev.state === "Booted" ? chip("起動中", "blue") : "") +
-              (!dev.available ? chip("利用不可", "red") : "");
+              (dev.state === "Booted" ? chip(t("plan.simBooted"), "blue") : "") +
+              (!dev.available ? chip(t("plan.simUnavailable"), "red") : "");
             return `<div class="sim-row">
             <div class="sim-info"><b>${esc(dev.name)}</b><small>${esc(dev.runtime)}</small>${flags}</div>
             <span class="sim-size">${size(dev.bytes)}</span>
-            <div class="sim-actions">${button("sim-erase", "データを削除", "RotateCcw", dev.udid, "quiet")}${button("sim-delete", "デバイスを削除", "Trash2", dev.udid, "quiet")}</div>
+            <div class="sim-actions">${button("sim-erase", t("plan.simErase"), "RotateCcw", dev.udid, "quiet")}${button("sim-delete", t("plan.simDelete"), "Trash2", dev.udid, "quiet")}</div>
           </div>`;
           })
           .join("")}</div>`
@@ -153,8 +154,8 @@ function suggestion(a: Advice, s: Snapshot) {
       <h3>${esc(a.title)}</h3><p>${[a.reason, a.next].filter(Boolean).map(esc).join(" ")}</p>
       ${simList}${meta}
       <div class="rec-buttons">${actions}
-      ${button("advice-consult", "AI に相談", "Sparkles", a.id, "soft")}
-      ${button("advice-rule", a.suggestedRule?.label || "オートメーションを作成", "ShieldCheck", a.id, "soft green")}</div>
+      ${button("advice-consult", t("plan.consult"), "Sparkles", a.id, "soft")}
+      ${button("advice-rule", a.suggestedRule?.label || t("plan.createRule"), "ShieldCheck", a.id, "soft green")}</div>
     </div></article>`;
 }
 
@@ -210,22 +211,22 @@ function summary(s: Snapshot, metric: Metric, items: Advice[]) {
   const live = s.live;
   switch (metric) {
     case "storage": {
-      if (!s.scan) return ["—", "未スキャン"];
-      if (!items.length) return ["0 B", "削減対象なし"];
+      if (!s.scan) return ["—", t("plan.noScan")];
+      if (!items.length) return ["0 B", t("plan.noTargets")];
       const { bytes } = storageTotal(items);
-      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? "削減見込み" : "見直し対象"];
+      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? t("plan.expectedSaving") : t("plan.reviewTargets")];
     }
     case "memory": {
-      if (!live) return ["—", "計測中"];
-      if (!items.length) return ["0 B", "削減対象なし"];
+      if (!live) return ["—", t("plan.measuring")];
+      if (!items.length) return ["0 B", t("plan.noTargets")];
       const { bytes } = memorySavings(s, items);
-      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? "削減見込み" : "見直し対象"];
+      return [bytes > 0 ? "−" + size(bytes) : "0 B", bytes > 0 ? t("plan.expectedSaving") : t("plan.reviewTargets")];
     }
     case "cpu": {
-      if (live?.cpu == null) return ["—", "計測中"];
-      if (!items.length) return ["0%", "削減対象なし"];
+      if (live?.cpu == null) return ["—", t("plan.measuring")];
+      if (!items.length) return ["0%", t("plan.noTargets")];
       const { value } = cpuSavings(s, items);
-      return [value > 0 ? "−" + percent(value) : "0%", value > 0 ? "削減見込み" : "見直し対象"];
+      return [value > 0 ? "−" + percent(value) : "0%", value > 0 ? t("plan.expectedSaving") : t("plan.reviewTargets")];
     }
   }
 }
@@ -238,13 +239,13 @@ function readings(s: Snapshot, metric: Metric, items: Advice[]) {
 }
 
 function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>) {
-  return `<div class="plan-tabs" role="tablist" aria-label="最適化の対象">
+  return `<div class="plan-tabs" role="tablist" aria-label="${esc(t("plan.targetsAria"))}">
     ${planMetrics
       .map(
         (m) => `<button class="plan-tab ${m}" id="plan-tab-${m}" role="tab"
        aria-controls="plan-content" aria-selected="${selected === m}" tabindex="${selected === m ? 0 : -1}" ${attrs("plan-tab", m)}>
-      <span class="plan-tab-title">${icon(metricIcon[m], 18, 2)}${metricLabel[m]}
-        <span class="plan-total">提案 ${count(groups[m].length)} 件</span>
+      <span class="plan-tab-title">${icon(metricIcon[m], 18, 2)}${esc(metricLabel[m])}
+        <span class="plan-total">${esc(t("plan.suggestionsCount", { n: count(groups[m].length) }))}</span>
       </span>
       <span class="plan-reading">${readings(s, m, groups[m])}</span>
     </button>`,
@@ -255,16 +256,16 @@ function tabs(s: Snapshot, selected: Metric, groups: Record<Metric, Advice[]>) {
 
 function storagePlan(s: Snapshot, grouped: Advice[]) {
   return `<section class="panel plan-panel">
-    <div class="panel-title"><h2>ストレージの最適化</h2></div>
+    <div class="panel-title"><h2>${esc(t("plan.storagePlan"))}</h2></div>
     ${
       grouped.length
         ? grouped.map((a) => suggestion(a, s)).join("")
         : s.scan
-          ? empty("CircleCheck", "現在、提案はありません", "")
-          : empty("HardDrive", "スキャンが終わると提案が表示されます")
+          ? empty("CircleCheck", t("plan.noSuggestionsNow"), "")
+          : empty("HardDrive", t("plan.scanForSuggestions"))
     }
   </section>
-  ${s.settings.ignore.length ? `<section class="panel"><div class="panel-title"><h2>提案から除外した項目</h2>${button("ignored", count(s.settings.ignore.length) + " 件を管理", "List")}</div></section>` : ""}`;
+  ${s.settings.ignore.length ? `<section class="panel"><div class="panel-title"><h2>${esc(t("plan.ignoredTitle"))}</h2>${button("ignored", t("plan.manageIgnored", { n: count(s.settings.ignore.length) }), "List")}</div></section>` : ""}`;
 }
 
 type OwnerUsage = { name: string; id?: string; value: number; processes: number; project: boolean };
@@ -298,8 +299,8 @@ function usageRows(s: Snapshot, metric: LiveMetric) {
     return empty(
       metricIcon[metric],
       !s.live || (metric === "cpu" && s.live.cpu == null)
-        ? "計測中です"
-        : "現在、使用量を確認できるプロセスはありません",
+        ? t("plan.measuringNow")
+        : t("plan.noUsageProcesses"),
     );
   }
   return rows
@@ -307,7 +308,7 @@ function usageRows(s: Snapshot, metric: LiveMetric) {
       (g) => `<button class="plan-owner" ${attrs("plan-owner", g.name)}
     ${g.id ? `data-origin="${esc(g.id)}"` : ""}>
     ${ownerIcon(g.name, s.icons, g.project, 25)}
-    <span class="truncate">${esc(g.name)}</span><small>${count(g.processes)} プロセス</small>
+    <span class="truncate">${esc(labelOwner(g.name))}</span><small>${esc(t("plan.processes", { n: count(g.processes) }))}</small>
     <span class="plan-track" aria-hidden="true"><i style="width:${(100 * g.value) / rows[0].value}%"></i></span>
     <b>${esc(format(g.value, metric))}</b>${icon("ChevronRight", 15)}
   </button>`,
@@ -320,12 +321,12 @@ function livePlan(s: Snapshot, metric: LiveMetric, items: Advice[]) {
   const high = s.evidence.critical + s.evidence.warning;
   const measured = high + s.evidence.normal;
   const action = memory
-    ? `<button class="link" ${attrs("evidence")}>${measured ? `24時間の警告・危険　${count(high)} / ${count(measured)} 回（${esc(percent((high / measured) * 100))}）` : "24時間の計測記録"} ${icon("ChevronRight", 14)}</button>`
-    : `<button class="link" ${attrs("metric", "cpu")}>使用率の推移を見る ${icon("ArrowUpRight", 15)}</button>`;
+    ? `<button class="link" ${attrs("evidence")}>${esc(measured ? t("plan.warn24", { high: count(high), total: count(measured), percent: percent((high / measured) * 100) }) : t("plan.record24"))} ${icon("ChevronRight", 14)}</button>`
+    : `<button class="link" ${attrs("metric", "cpu")}>${esc(t("plan.cpuTrend"))} ${icon("ArrowUpRight", 15)}</button>`;
   const ready = memory ? s.live?.pressure && s.live.pressure !== "unknown" : s.live?.cpu != null;
   const watch = button(
     "new-trigger",
-    memory ? "メモリの圧迫を監視" : "CPU の高負荷を監視",
+    memory ? t("plan.watchMemory") : t("plan.watchCpu"),
     "ShieldCheck",
     memory ? "pressure" : "cpu",
     "soft green",
@@ -334,17 +335,17 @@ function livePlan(s: Snapshot, metric: LiveMetric, items: Advice[]) {
     ? items.map((a) => suggestion(a, s)).join("")
     : empty(
         ready ? "CircleCheck" : metricIcon[metric],
-        ready ? "現在、提案はありません" : "計測データを待っています",
+        ready ? t("plan.noSuggestionsNow") : t("plan.waitingData"),
         "",
         watch,
       );
   return `<section class="panel plan-panel">
-      <div class="panel-title"><h2>${memory ? "メモリの最適化" : "CPU の最適化"}</h2>${action}</div>
+      <div class="panel-title"><h2>${esc(t(memory ? "plan.memoryPlan" : "plan.cpuPlan"))}</h2>${action}</div>
       ${advice}
     </section>
     <section class="panel plan-usage">
-      <div class="panel-title"><h2>${memory ? "メモリ使用量の上位" : "CPU 使用率の上位"}</h2>
-        <button class="link" ${attrs("plan-all")}>プロセス一覧 ${icon("ArrowUpRight", 15)}</button></div>
+      <div class="panel-title"><h2>${esc(t(memory ? "plan.topMemory" : "plan.topCpu"))}</h2>
+        <button class="link" ${attrs("plan-all")}>${esc(t("plan.allProcesses"))} ${icon("ArrowUpRight", 15)}</button></div>
       <div class="plan-rows">${usageRows(s, metric)}</div>
     </section>`;
 }

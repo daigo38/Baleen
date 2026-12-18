@@ -15,6 +15,7 @@ import { chartScope, type Scope } from "./map";
 import { memberRows, type Selection, type Sheet } from "./details";
 import { diagram, viewModes, pageControls, pageRange } from "./diagram";
 import { button, empty, esc, icon, metricLabel } from "./visual";
+import { t } from "./i18n";
 
 // A detail keeps the rows the user actually picked, including the measurement for live processes.
 // It has separate axes, paging and search. Only the explicit focus action changes the main map.
@@ -65,7 +66,11 @@ export function groupChart(detail: GroupDetail): GroupChart {
     view.filters = refineFilters(view.filters, [
       {
         key: axis,
-        value: `${dimensionNames[axis]}「${detail.query.trim()}」${count(matches.size)}件`,
+        value: t("group.filterSearch", {
+          dim: dimensionNames[axis],
+          query: detail.query.trim(),
+          n: count(matches.size),
+        }),
         members: matches,
       },
     ]);
@@ -85,7 +90,12 @@ export function groupChart(detail: GroupDetail): GroupChart {
     if (leaves.length > memberPageSize) {
       const range = pageRange(leaves.length, view.chartPage?.members ?? 0, memberPageSize);
       const members = new Set(leaves.slice(range.start, range.end).map((s) => s.key));
-      const value = `${dimensionNames[axis]} ${count(range.start + 1)}–${count(range.end)} / ${count(leaves.length)}`;
+      const value = t("group.rangeValue", {
+        dim: dimensionNames[axis],
+        start: count(range.start + 1),
+        end: count(range.end),
+        total: count(leaves.length),
+      });
       const shown = { ...view, filters: refineFilters(view.filters, [{ key: axis, value, members }]) };
       const subset = chartScope(
         items.filter((r) => members.has(dimension(r, axis))),
@@ -112,15 +122,17 @@ export function groupSheet(detail: GroupDetail, s: Snapshot): Sheet {
   const all = page?.all ?? data;
   const n = storage ? all.items.length : all.processes.length;
   const paging = page
-    ? `${pageControls("members", "表示範囲", page.length, page.range, memberPageSize)}
-    <span class="page-total">このページの合計　<b>${esc(format(grid.sum, view.metric))}</b></span>`
+    ? `${pageControls("members", t("diagram.membersRange"), page.length, page.range, memberPageSize)}
+    <span class="page-total">${t("group.pageTotal", { value: `<b>${esc(format(grid.sum, view.metric))}</b>` })}</span>`
     : "";
   const placeholder =
-    axis === "owner" || axis === "project" ? "名前・分類を検索" : dimensionNames[axis] + "を検索";
+    axis === "owner" || axis === "project"
+      ? t("group.searchName")
+      : t("group.searchAxis", { axis: dimensionNames[axis] });
   // Leave room for the fixed group title, controls and axis labels.
   const height = Math.min(562, window.innerHeight - (window.innerHeight <= 760 ? 186 : 220)) - (paging ? 56 : 0);
   const content = !grid.sum
-    ? empty("Search", "該当する項目がありません", "", button("reset-detail-search", "検索をクリア"))
+    ? empty("Search", t("group.empty"), "", button("reset-detail-search", t("group.clearSearch")))
     : view.mode !== "list"
       ? diagram(grid, s, view, {
           idPrefix: "detail-",
@@ -129,21 +141,22 @@ export function groupSheet(detail: GroupDetail, s: Snapshot): Sheet {
           height,
           members: canExpand ? { side: listSide, individual: detail.individual } : undefined,
         })
-      : `<div class="member-heading"><span>${dimensionNames[axis]} ${count(grid[listSide].length)} 件</span><span>${metricLabel[view.metric]}</span></div>
+      : `<div class="member-heading"><span>${esc(t("group.memberCount", { dim: dimensionNames[axis], n: count(grid[listSide].length) }))}</span><span>${esc(metricLabel[view.metric])}</span></div>
       ${memberRows(grid[listSide], axis, labels, s, view.metric, listSide === "left")}`;
+  const scope = source.relativeTo || t("group.overall");
   return {
     title: source.title,
     style: "group-detail",
     body: `<div class="detail-controls">
       <div class="detail-totals" aria-live="polite">
         <strong>${esc(format(all.grid.sum, view.metric))}</strong>
-        <span>${esc(source.relativeTo || "全体")}の ${percent(source.sum ? (all.grid.sum / source.sum) * 100 : 0)}</span>
-        <span>${count(n)} ${storage ? "項目" : "プロセス"}</span>
+        <span>${esc(t("group.share", { scope, percent: percent(source.sum ? (all.grid.sum / source.sum) * 100 : 0) }))}</span>
+        <span>${esc(t(storage ? "group.countItems" : "group.countProcesses", { n: count(n) }))}</span>
       </div>
-      <label class="search">${icon("Search", 15)}<input type="search" autocomplete="off" id="detail-search" aria-label="${placeholder}" placeholder="${placeholder}" value="${esc(detail.query)}"></label>
+      <label class="search">${icon("Search", 15)}<input type="search" autocomplete="off" id="detail-search" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(detail.query)}"></label>
       ${viewModes(view)}
     </div>
     <div class="detail-chart breakdown">${content}</div>`,
-    action: grid.sum ? button("focus-map", "マップで絞り込む", "Filter", undefined, "primary") : "",
+    action: grid.sum ? button("focus-map", t("group.focusMap"), "Filter", undefined, "primary") : "",
   };
 }

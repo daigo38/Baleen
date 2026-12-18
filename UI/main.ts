@@ -68,6 +68,7 @@ import {
   splitSelection,
 } from "./details";
 import type { Selection, Sheet } from "./details";
+import { getLocale, setLocale, t } from "./i18n";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id)! as T;
 const rail = $("rail"),
@@ -129,9 +130,14 @@ type Layer =
 const layers: Layer[] = [];
 let timer = 0,
   resize = 0;
+function applyStaticLabels() {
+  rail.setAttribute("aria-label", t("aria.nav"));
+  meters.setAttribute("aria-label", t("aria.resources"));
+}
 function render() {
   if (!s) return;
   document.body.classList.toggle("collapsed", v.collapsed);
+  applyStaticLabels();
   rail.innerHTML = sidebar(s, v);
   top.innerHTML = heading(s, v, progress);
   $("progress").innerHTML = progressBar(progress);
@@ -293,11 +299,11 @@ function drawSheet(preserve = false) {
   const parent = layers.at(-2);
   const fromGroup = parent?.name === "group" && (current.name === "group" || current.name === "selection");
   const returnButton = fromGroup
-    ? `<button class="parent-link" ${attrs("back")} aria-label="${esc(parent.detail.source.title)}に戻る">${icon("ChevronLeft", 16)}<span class="truncate">${esc(parent.detail.source.title)}</span></button><span class="path-divider">/</span>`
+    ? `<button class="parent-link" ${attrs("back")} aria-label="${esc(t("main.returnTo", { title: parent.detail.source.title }))}">${icon("ChevronLeft", 16)}<span class="truncate">${esc(parent.detail.source.title)}</span></button><span class="path-divider">/</span>`
     : back
-      ? glyphButton("back", "前の画面に戻る", "ChevronLeft")
+      ? glyphButton("back", t("main.back"), "ChevronLeft")
       : "";
-  const controls = current.name !== "acting" ? glyphButton("close", "閉じる", "X") : "";
+  const controls = current.name !== "acting" ? glyphButton("close", t("common.close"), "X") : "";
   dialog.className = info.style || "";
   dialog.setAttribute("aria-labelledby", "sheet-title");
   dialog.innerHTML = `<div class="sheet-top">${returnButton}<h2 id="sheet-title">${esc(info.title)}</h2>${info.action ?? ""}${controls}</div>
@@ -329,7 +335,11 @@ function push(l: Layer) {
 function openSelection(lens: Selection, view: ViewState, fromPage = false) {
   const parent = layer();
   if (parent?.name === "group")
-    lens.relativeTo = fromPage ? "表示ページ" : parent.detail.query.trim() ? "検索結果" : "親グループ";
+    lens.relativeTo = fromPage
+      ? t("main.scopePage")
+      : parent.detail.query.trim()
+        ? t("main.scopeSearch")
+        : t("main.scopeParent");
   if (lens.filters.some((f) => f.members)) push({ name: "group", detail: openGroup(lens, view) });
   else push({ name: "selection", lens, view, limit: 40 });
 }
@@ -367,22 +377,22 @@ function busy(message: string, stage: "acting" | "waiting" | "browsing") {
     name: stage,
     sheet: {
       title: message,
-      body: `<div class="loading">${empty("LoaderCircle", message, stage === "waiting" ? "変更された項目、Git 管理下のファイル、使用中のファイルを確認しています。" : "")}</div>`,
+      body: `<div class="loading">${empty("LoaderCircle", message, stage === "waiting" ? t("main.loadingCheck") : "")}</div>`,
     },
   });
 }
 function startReview(ids: string[]) {
   if (!ids.length) return;
   if (progress) {
-    info({ title: "計測中です", body: note("スキャンが終わってから確認してください。") });
+    info({ title: t("main.measuring"), body: note(t("main.waitScan")) });
     return;
   }
-  busy("移動前の確認中", "waiting");
+  busy(t("main.reviewWaiting"), "waiting");
   send("review", { ids });
 }
 function choose(list: DataItem[]) {
   if (!list.length) {
-    toast("対象の項目が見つかりません。", true);
+    toast(t("main.notFoundItems"), true);
     return;
   }
   checked = new Set(list.map((i) => i.id));
@@ -390,7 +400,7 @@ function choose(list: DataItem[]) {
   push({ name: "choose" });
 }
 function openFolder(id: string, components: string[]) {
-  busy("内訳を計測中", "browsing");
+  busy(t("main.inspectWait"), "browsing");
   send("inspect", { id, components });
 }
 function openRule(
@@ -436,7 +446,7 @@ function alertProcess(key: string, lower: boolean) {
 }
 function doProcess(key: string, action: string) {
   const [pid, start] = key.split("-").map(Number);
-  busy("処理中", "acting");
+  busy(t("main.processing"), "acting");
   send(action, { pid, start });
 }
 function findAdvice(id: string) {
@@ -466,7 +476,7 @@ function continuePendingOffload(addedId = "") {
     drawSheet();
   } else push({ name: "offload" });
 }
-function copyText(text: string, message = "コピーしました。") {
+function copyText(text: string, message = t("main.copied")) {
   if (!text) return;
   const native = !!(window.ipc?.postMessage || window.webkit?.messageHandlers?.host?.postMessage);
   if (native) {
@@ -475,20 +485,20 @@ function copyText(text: string, message = "コピーしました。") {
     navigator.clipboard
       .writeText(text)
       .then(() => toast(message))
-      .catch(() => toast("コピーできませんでした。", true));
+      .catch(() => toast(t("main.copyFailed"), true));
   } else {
-    toast("コピーできませんでした。", true);
+    toast(t("main.copyFailed"), true);
   }
 }
 function copyAdviceCommand(id: string) {
   const item = findAdvice(id);
   if (!item?.command) return;
-  copyText(item.command, "コマンドをコピーしました。");
+  copyText(item.command, t("main.copiedCommand"));
 }
 function copyConsultPrompt(id: string) {
   const item = findAdvice(id);
   if (!item) return;
-  copyText(buildConsultPrompt(item, s), "プロンプトをコピーしました。");
+  copyText(buildConsultPrompt(item, s), t("main.copiedPrompt"));
 }
 function confirmAdviceProcess(id: string, lower: boolean) {
   const item = findAdvice(id);
@@ -884,18 +894,18 @@ function click(action: string, value: string, el: HTMLElement) {
       const dev = (s.simulators || []).find((d) => d.udid === value);
       if (!dev) break;
       const erase = action === "sim-erase";
-      const detail = `${dev.name}（${dev.runtime}・${size(dev.bytes)}）`;
+      const detail = t("main.simDetail", { name: dev.name, runtime: dev.runtime, size: size(dev.bytes) });
       const body = erase
-        ? `${detail}のアプリとデータを初期化します。デバイス自体は残ります。${dev.state === "Booted" ? "起動中のため、先にシャットダウンします。" : ""}`
-        : `${detail}をシミュレータ一覧から完全に削除します。元に戻せません。`;
+        ? t("main.simEraseBody", { detail }) + (dev.state === "Booted" ? t("main.simEraseBooted") : "")
+        : t("main.simDeleteBody", { detail });
       info({
-        title: erase ? "シミュレータのデータを削除" : "シミュレータデバイスを削除",
+        title: erase ? t("main.simEraseTitle") : t("main.simDeleteTitle"),
         body: note(body, true),
         foot:
-          button("back", "キャンセル") +
+          button("back", t("common.cancel")) +
           (erase
-            ? button("do-sim-erase", "データを削除", "RotateCcw", dev.udid, "soft")
-            : button("do-sim-delete", "デバイスを削除", "Trash2", dev.udid, "danger")),
+            ? button("do-sim-erase", t("plan.simErase"), "RotateCcw", dev.udid, "soft")
+            : button("do-sim-delete", t("plan.simDelete"), "Trash2", dev.udid, "danger")),
       });
       break;
     }
@@ -904,7 +914,7 @@ function click(action: string, value: string, el: HTMLElement) {
       const dev = (s.simulators || []).find((d) => d.udid === value);
       if (!dev) break;
       closeSheet();
-      busy("シミュレータを処理中", "acting");
+      busy(t("main.simProcessing"), "acting");
       send(action === "do-sim-erase" ? "sim-erase" : "sim-delete", {
         udid: dev.udid,
         name: dev.name,
@@ -928,7 +938,7 @@ function click(action: string, value: string, el: HTMLElement) {
       break;
     case "trash":
       if (review?.canProceed && l?.name === "review") {
-        busy("ゴミ箱に移動中", "acting");
+        busy(t("main.trashing"), "acting");
         send("trash", { ids: review.lines.map((x) => x.item.id) });
       }
       break;
@@ -936,7 +946,7 @@ function click(action: string, value: string, el: HTMLElement) {
       send("purge", { id: value });
       break;
     case "restore":
-      busy("復元中", "acting");
+      busy(t("main.restoring"), "acting");
       send("restore", { id: value });
       break;
     case "advice":
@@ -1065,9 +1075,9 @@ function click(action: string, value: string, el: HTMLElement) {
       break;
     case "delete-rule":
       info({
-        title: "オートメーションを削除しますか？",
-        body: note("オートメーションによる監視を止め、調整中の優先度を戻します。"),
-        foot: button("back", "キャンセル") + button("remove-rule", "削除する", "Trash2", value, "danger"),
+        title: t("main.deleteRuleTitle"),
+        body: note(t("main.deleteRuleBody")),
+        foot: button("back", t("common.cancel")) + button("remove-rule", t("main.deleteRuleConfirm"), "Trash2", value, "danger"),
       });
       break;
     case "remove-rule":
@@ -1116,7 +1126,7 @@ function click(action: string, value: string, el: HTMLElement) {
     case "run-offload": {
       const ids = [...checked];
       if (!ids.length || !offloadStorageId) break;
-      busy("外部ストレージに退避中", "acting");
+      busy(t("main.offloading"), "acting");
       send("offload", { ids, storageId: offloadStorageId });
       break;
     }
@@ -1297,6 +1307,10 @@ document.addEventListener("change", (event) => {
     drawSheet(true);
     return;
   }
+  if (el.dataset.language) {
+    send("setting", { key: "language", value: el.value });
+    return;
+  }
   if (el.dataset.setting) {
     send("setting", { id: el.dataset.setting, value: Number(el.value) });
     return;
@@ -1371,6 +1385,7 @@ window.strataEvent = (e: Event) => {
   switch (e.type) {
     case "init":
       s = e.payload;
+      if (e.payload.locale) setLocale(e.payload.locale);
       render();
       break;
     case "sample":
@@ -1402,12 +1417,15 @@ window.strataEvent = (e: Event) => {
       if (v.device && !s.scan.volumes.some((d) => d.device === v.device)) v.device = 0;
       if (layer()?.name === "review") {
         closeSheet();
-        toast("スキャン結果が変わりました。対象を選び直してください。");
+        toast(t("main.scanChanged"));
       }
       render();
       break;
     case "refresh": {
       if (!("simulators" in e.payload)) delete s.simulators;
+      const localeChanged = !!e.payload.locale && e.payload.locale !== getLocale();
+      if (e.payload.locale) setLocale(e.payload.locale);
+      if (localeChanged) applyStaticLabels();
       Object.assign(s, e.payload);
       const active = layer();
       if (
@@ -1416,6 +1434,12 @@ window.strataEvent = (e: Event) => {
         (s.settings.externalStorages ?? []).length > 0
       ) {
         continuePendingOffload();
+      } else if (
+        localeChanged &&
+        active &&
+        !["acting", "waiting", "browsing", "group", "selection", "folder", "rule", "review", "choose"].includes(active.name)
+      ) {
+        drawSheet(true);
       } else if (
         active &&
         ["pins", "item", "ignored", "external-storage", "offload"].includes(active.name)
@@ -1431,13 +1455,13 @@ window.strataEvent = (e: Event) => {
       break;
     case "failure":
       if (layer()?.name === "acting" || layer()?.name === "waiting" || layer()?.name === "browsing") layers.pop();
-      info({ title: "処理を完了できませんでした", body: note(e.payload, true), foot: button("close", "閉じる") });
+      info({ title: t("main.failedTitle"), body: note(e.payload, true), foot: button("close", t("common.close")) });
       break;
     case "message":
       toast(e.payload);
       break;
     case "purging":
-      busy("選択した項目を削除中", "acting");
+      busy(t("main.purging"), "acting");
       break;
     case "inspect-item": {
       const item = byID(e.payload);
@@ -1453,7 +1477,7 @@ window.strataEvent = (e: Event) => {
       break;
     case "reviewing":
       closeSheet(false);
-      busy("移動前の確認中", "waiting");
+      busy(t("main.reviewWaiting"), "waiting");
       break;
     case "review":
       if (layer()?.name === "waiting") {

@@ -1,10 +1,23 @@
 use crate::analysis::{Advice, AdviceAction, PlanMetric};
+use crate::i18n::{self, Locale};
 use crate::live::LiveSample;
 use crate::local::{key, number, GIB};
-use crate::storage::{Cleanup, Kind, StorageItem, Volume};
+use crate::storage::{kind_display, Cleanup, Kind, StorageItem, Volume};
 use ahash::AHashSet;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookText {
+    pub title: String,
+    pub reason: String,
+    pub next: String,
+    #[serde(default)]
+    pub tradeoff: Option<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,14 +43,63 @@ pub struct Playbook {
     pub source_url: Option<String>,
     #[serde(default)]
     pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub en: Option<PlaybookText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zh: Option<PlaybookText>,
 }
 
-static PLAYBOOKS: OnceLock<Vec<Playbook>> = OnceLock::new();
+fn localized(playbook: &Playbook, loc: Locale) -> Playbook {
+    if loc == Locale::Ja {
+        return playbook.clone();
+    }
+    let mut output = playbook.clone();
+    let text = match loc {
+        Locale::En => playbook.en.as_ref(),
+        Locale::Zh => playbook.zh.as_ref(),
+        Locale::Ja => None,
+    };
+    if let Some(text) = text {
+        output.title = text.title.clone();
+        output.reason = text.reason.clone();
+        output.next = text.next.clone();
+        if text.tradeoff.is_some() {
+            output.tradeoff = text.tradeoff.clone();
+        }
+        if text.source_label.is_some() {
+            output.source_label = text.source_label.clone();
+        }
+    }
+    output
+}
 
-pub fn playbooks() -> &'static [Playbook] {
-    PLAYBOOKS.get_or_init(|| {
+static RAW_PLAYBOOKS: OnceLock<Vec<Playbook>> = OnceLock::new();
+static PLAYBOOKS_JA: OnceLock<Vec<Playbook>> = OnceLock::new();
+static PLAYBOOKS_EN: OnceLock<Vec<Playbook>> = OnceLock::new();
+static PLAYBOOKS_ZH: OnceLock<Vec<Playbook>> = OnceLock::new();
+
+fn raw_playbooks() -> &'static [Playbook] {
+    RAW_PLAYBOOKS.get_or_init(|| {
         serde_json::from_str(include_str!("playbooks.json")).expect("embedded playbooks.json is valid")
     })
+}
+
+pub fn playbooks() -> &'static [Playbook] {
+    match i18n::locale() {
+        Locale::Ja => PLAYBOOKS_JA.get_or_init(|| raw_playbooks().to_vec()),
+        Locale::En => PLAYBOOKS_EN.get_or_init(|| {
+            raw_playbooks()
+                .iter()
+                .map(|entry| localized(entry, Locale::En))
+                .collect()
+        }),
+        Locale::Zh => PLAYBOOKS_ZH.get_or_init(|| {
+            raw_playbooks()
+                .iter()
+                .map(|entry| localized(entry, Locale::Zh))
+                .collect()
+        }),
+    }
 }
 
 fn constrained(live: &LiveSample) -> bool {
@@ -78,7 +140,7 @@ fn breakdown(entries: &[(String, u64)]) -> String {
             break;
         }
     }
-    parts.join("、")
+    parts.join(i18n::pick(", ", "、", "、"))
 }
 
 /// Macro/structural recommendations that are bigger than a single folder cleanup.
@@ -92,12 +154,13 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, _volum
     let mut output: Vec<Advice> = Vec::new();
     let percent = free_percent(live);
 
+    let loc = i18n::locale();
     let archive: Vec<&StorageItem> = items.iter().filter(|item| is_archive_kind(&item.kind)).collect();
     let archive_total: u64 = archive.iter().map(|item| item.bytes).sum();
     if archive_total >= 15 * GIB {
         let mut by_kind: Vec<(String, u64)> = Vec::new();
         for item in &archive {
-            let label = item.kind.as_str().to_string();
+            let label = kind_display(item.kind.as_str(), loc);
             if let Some(entry) = by_kind.iter_mut().find(|entry| entry.0 == label) {
                 entry.1 += item.bytes;
             } else {
@@ -108,18 +171,45 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, _volum
         let mut advice = Advice::new(
             "strategy-cloud",
             AdviceAction::Inspect,
-            format!(
-                "消せないメディア・アーカイブ {} をクラウド退避・最適化する",
-                number(archive_total)
+            i18n::pick(
+                format!(
+                    "Offload or optimize {} of media and archives to the cloud",
+                    number(archive_total)
+                ),
+                format!("将 {} 不可删除的媒体和归档迁移到云端或进行优化", number(archive_total)),
+                format!(
+                    "消せないメディア・アーカイブ {} をクラウド退避・最適化する",
+                    number(archive_total)
+                ),
             ),
-            format!(
-                "内蔵ディスクの空きは {}（{:.1}%）、消せないデータが {} あります（{}）。",
-                number(live.free),
-                percent,
-                number(archive_total),
-                detail
+            i18n::pick(
+                format!(
+                    "Internal disk has {} free ({:.1}%), with {} of data that cannot simply be deleted ({}).",
+                    number(live.free),
+                    percent,
+                    number(archive_total),
+                    detail
+                ),
+                format!(
+                    "内置磁盘剩余 {}（{:.1}%），有 {} 不可直接删除的数据（{}）。",
+                    number(live.free),
+                    percent,
+                    number(archive_total),
+                    detail
+                ),
+                format!(
+                    "内蔵ディスクの空きは {}（{:.1}%）、消せないデータが {} あります（{}）。",
+                    number(live.free),
+                    percent,
+                    number(archive_total),
+                    detail
+                ),
             ),
-            "iCloud の「Mac のストレージを最適化」を有効にするか、クラウドへ退避してください。",
+            i18n::pick(
+                "Enable Optimize Mac Storage in iCloud or offload them to the cloud.",
+                "请启用 iCloud 的“优化 Mac 储存空间”，或将数据迁移到云端。",
+                "iCloud の「Mac のストレージを最適化」を有効にするか、クラウドへ退避してください。",
+            ),
         );
         advice.item_ids = archive.iter().map(|item| item.id.clone()).collect();
         advice.bytes = Some(archive_total);
@@ -145,24 +235,59 @@ pub fn strategic_advice(items: &[StorageItem], live: Option<&LiveSample>, _volum
         let mut advice = Advice::new(
             "strategy-shared-store",
             AdviceAction::Inspect,
-            format!(
-                "分散した依存パッケージ {}（{} プロジェクト）を pnpm 共有ストアで削減する",
-                number(dependency_total),
-                owners.len()
+            i18n::pick(
+                format!(
+                    "Reduce duplicated dependency packages {} across {} projects with the pnpm shared store",
+                    number(dependency_total),
+                    owners.len()
+                ),
+                format!(
+                    "用 pnpm 共享存储减少分散在 {} 个项目中的依赖包 {}",
+                    owners.len(),
+                    number(dependency_total)
+                ),
+                format!(
+                    "分散した依存パッケージ {}（{} プロジェクト）を pnpm 共有ストアで削減する",
+                    number(dependency_total),
+                    owners.len()
+                ),
             ),
-            format!(
-                "{} プロジェクトの node_modules などが合計 {} を占め、同じパッケージが重複しています。",
-                owners.len(),
-                number(dependency_total)
+            i18n::pick(
+                format!(
+                    "node_modules in {} projects total {}, with the same packages duplicated.",
+                    owners.len(),
+                    number(dependency_total)
+                ),
+                format!(
+                    "{} 个项目的 node_modules 等合计占用 {}，相同软件包存在重复。",
+                    owners.len(),
+                    number(dependency_total)
+                ),
+                format!(
+                    "{} プロジェクトの node_modules などが合計 {} を占め、同じパッケージが重複しています。",
+                    owners.len(),
+                    number(dependency_total)
+                ),
             ),
-            "既存の lockfile を取り込み、pnpm の共有ストアに切り替えます。",
+            i18n::pick(
+                "Import existing lockfiles and switch to the pnpm shared store.",
+                "导入现有的 lockfile，并切换到 pnpm 共享存储。",
+                "既存の lockfile を取り込み、pnpm の共有ストアに切り替えます。",
+            ),
         );
         advice.item_ids = dependencies.iter().map(|item| item.id.clone()).collect();
         advice.bytes = Some(dependency_total);
         advice.signal = Some("shared-store".to_string());
         advice.confidence = Some("中".to_string());
         advice.command = Some("corepack enable && pnpm import".to_string());
-        advice.tradeoff = Some("移行には lockfile やインストール手順の調整が必要です。".to_string());
+        advice.tradeoff = Some(
+            i18n::pick(
+                "Migration requires adjusting lockfiles or installation steps.",
+                "迁移时需要调整 lockfile 或安装步骤。",
+                "移行には lockfile やインストール手順の調整が必要です。",
+            )
+            .to_string(),
+        );
         advice.source_url = Some("https://pnpm.io/motivation".to_string());
         advice.source_label = Some("pnpm".to_string());
         advice.strategic = true;
@@ -342,7 +467,11 @@ pub fn enrich_or_add_playbooks(advice: &mut Vec<Advice>, items: &[StorageItem], 
                         playbook.id.clone(),
                         action_for_metric(&playbook.metric, false),
                         playbook.title.clone(),
-                        format!("合計 {}。{}", number(matched.total), playbook.reason),
+                        i18n::pick(
+                            format!("Total {}. {}", number(matched.total), playbook.reason),
+                            format!("合计 {}。{}", number(matched.total), playbook.reason),
+                            format!("合計 {}。{}", number(matched.total), playbook.reason),
+                        ),
                         playbook.next.clone(),
                     );
                     entry.owner = owner;
@@ -383,11 +512,25 @@ pub fn enrich_or_add_playbooks(advice: &mut Vec<Advice>, items: &[StorageItem], 
                     format!("{}-{}", playbook.id, key(owner)),
                     action_for_metric(&playbook.metric, true),
                     playbook.title.clone(),
-                    format!(
-                        "{} が {} を使用中。{}",
-                        owner,
-                        number(*memory),
-                        playbook.reason
+                    i18n::pick(
+                        format!(
+                            "{} is using {}. {}",
+                            owner,
+                            number(*memory),
+                            playbook.reason
+                        ),
+                        format!(
+                            "{} 正在使用 {}。{}",
+                            owner,
+                            number(*memory),
+                            playbook.reason
+                        ),
+                        format!(
+                            "{} が {} を使用中。{}",
+                            owner,
+                            number(*memory),
+                            playbook.reason
+                        ),
                     ),
                     playbook.next.clone(),
                 );

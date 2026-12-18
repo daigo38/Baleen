@@ -2,9 +2,9 @@ use crate::app::{App, UserEvent};
 use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
 use strata_core::{
-    auto_scan_trigger, epoch, leaf, run_automation_script, Activity, CapacityHistory, Failure,
-    FileIdentity, Limit, LiveSample, LocalStore, ProcessPolicy, Rule, RuleAction, RuleTrigger,
-    RuntimeIndex, SamplePoint, ScanProgress, ScanResult, StorageItem, StorageScanner,
+    auto_scan_trigger, epoch, i18n, leaf, run_automation_script, Activity, CapacityHistory,
+    Failure, FileIdentity, Limit, LiveSample, LocalStore, ProcessPolicy, Rule, RuleAction,
+    RuleTrigger, RuntimeIndex, SamplePoint, ScanProgress, ScanResult, StorageItem, StorageScanner,
 };
 
 impl App {
@@ -63,9 +63,7 @@ impl App {
         } else {
             30
         };
-        if !self.reading
-            && (t - self.last_measure >= rate || t < self.last_measure || appeared)
-        {
+        if !self.reading && (t - self.last_measure >= rate || t < self.last_measure || appeared) {
             self.sample();
         }
         if appeared {
@@ -117,11 +115,7 @@ impl App {
         }
         if !self.acting && self.scanner.is_none() {
             let has_storage_rule = self.rules.iter().any(Rule::needs_storage_scan);
-            let scan_at = self
-                .scan
-                .as_ref()
-                .map(|scan| scan.at)
-                .or(self.last_scan_at);
+            let scan_at = self.scan.as_ref().map(|scan| scan.at).or(self.last_scan_at);
             let trigger = auto_scan_trigger(
                 t,
                 scan_at,
@@ -140,15 +134,10 @@ impl App {
         if !self.dev_mode || self.webview.is_none() {
             return;
         }
-        let Some(current) = self
-            .assets
-            .as_ref()
-            .and_then(|assets| assets.fingerprint())
-        else {
+        let Some(current) = self.assets.as_ref().and_then(|assets| assets.fingerprint()) else {
             return;
         };
-        let changed =
-            self.assets_fingerprint.is_some() && self.assets_fingerprint != Some(current);
+        let changed = self.assets_fingerprint.is_some() && self.assets_fingerprint != Some(current);
         self.assets_fingerprint = Some(current);
         if changed {
             if let Some(webview) = &self.webview {
@@ -337,7 +326,9 @@ impl App {
             self.clear_expired(false, None);
         }
         if self.visible()
-            && (first || (readings_changed && at > self.last_refresh) || at - self.last_refresh > 30)
+            && (first
+                || (readings_changed && at > self.last_refresh)
+                || at - self.last_refresh > 30)
         {
             self.refresh(false, false, first);
         }
@@ -429,27 +420,32 @@ impl App {
         let proxy = self.proxy.clone();
         let progress_proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let result: Result<(ScanResult, CapacityHistory, Option<FileIdentity>), Failure> = (|| {
-                let lease = store.acquire_scan()?;
-                let old: Option<ScanResult> = store.read("scan")?;
-                let mut result = worker.run(&config, include_defaults, &mut |progress| {
-                    let _ = progress_proxy.send_event(UserEvent::ScanProgress(progress));
-                })?;
-                result.compare_with(old.as_ref());
-                if worker.cancelled() {
-                    return Err(Failure::new("スキャンを中止しました。"));
-                }
-                store.write(&result, "scan")?;
-                let capacity = store.record_capacity(&result)?;
-                let version = store.scan_version();
-                let mut values = Map::new();
-                values.insert("durationMs".to_string(), Value::from(result.elapsed));
-                values.insert("files".to_string(), Value::from(result.files));
-                values.insert("skipped".to_string(), Value::from(result.skipped));
-                store.log("Scan completed", "info", values);
-                drop(lease);
-                Ok((result, capacity, version))
-            })();
+            let result: Result<(ScanResult, CapacityHistory, Option<FileIdentity>), Failure> =
+                (|| {
+                    let lease = store.acquire_scan()?;
+                    let old: Option<ScanResult> = store.read("scan")?;
+                    let mut result = worker.run(&config, include_defaults, &mut |progress| {
+                        let _ = progress_proxy.send_event(UserEvent::ScanProgress(progress));
+                    })?;
+                    result.compare_with(old.as_ref());
+                    if worker.cancelled() {
+                        return Err(Failure::new(i18n::pick(
+                            "Scan cancelled.",
+                            "已取消扫描。",
+                            "スキャンを中止しました。",
+                        )));
+                    }
+                    store.write(&result, "scan")?;
+                    let capacity = store.record_capacity(&result)?;
+                    let version = store.scan_version();
+                    let mut values = Map::new();
+                    values.insert("durationMs".to_string(), Value::from(result.elapsed));
+                    values.insert("files".to_string(), Value::from(result.files));
+                    values.insert("skipped".to_string(), Value::from(result.skipped));
+                    store.log("Scan completed", "info", values);
+                    drop(lease);
+                    Ok((result, capacity, version))
+                })();
             match result {
                 Ok((result, capacity, version)) => {
                     let _ = proxy.send_event(UserEvent::ScanFinished {
@@ -527,7 +523,9 @@ impl App {
             if !rule.enabled {
                 continue;
             }
-            let Some(mut message) = self.evaluator.check(&rule, sample, items, &self.points, now)
+            let Some(mut message) = self
+                .evaluator
+                .check(&rule, sample, items, &self.points, now)
             else {
                 continue;
             };
@@ -543,15 +541,17 @@ impl App {
                             .iter()
                             .any(|row| rule.matches_action_row(row) && Some(row.pid) == front);
                         if active {
-                            message.push_str(" 前面で使用中のため優先度は変更していません。");
+                            message.push_str(i18n::pick(
+                                " Priority was not changed because it is in use in the foreground.",
+                                " 正在前台使用，因此未更改优先级。",
+                                " 前面で使用中のため優先度は変更していません。",
+                            ));
                         } else {
                             let candidates: Vec<_> = snapshot
                                 .rows
                                 .iter()
                                 .filter(|row| {
-                                    rule.matches_action_row(row)
-                                        && row.adjustable
-                                        && !row.limited
+                                    rule.matches_action_row(row) && row.adjustable && !row.limited
                                 })
                                 .cloned()
                                 .collect();
@@ -590,7 +590,11 @@ impl App {
                                 if !already {
                                     match self.throttle(&row, Some(&rule)) {
                                         Ok(()) => {
-                                            message.push_str(" 優先度を10分間下げました。");
+                                            message.push_str(i18n::pick(
+                                                " Priority lowered for 10 minutes.",
+                                                " 已降低优先级 10 分钟。",
+                                                " 優先度を10分間下げました。",
+                                            ));
                                         }
                                         Err(error) => {
                                             message.push(' ');
@@ -611,7 +615,11 @@ impl App {
                             .iter()
                             .any(|row| rule.matches_action_row(row) && Some(row.pid) == front);
                         if active {
-                            message.push_str(" 前面で使用中のため終了を見送りました。");
+                            message.push_str(i18n::pick(
+                                " Skipped quitting because it is in use in the foreground.",
+                                " 正在前台使用，因此跳过了退出。",
+                                " 前面で使用中のため終了を見送りました。",
+                            ));
                         } else {
                             let mut seen: Vec<i32> = Vec::new();
                             let rows: Vec<_> = snapshot
@@ -629,7 +637,11 @@ impl App {
                                 .cloned()
                                 .collect();
                             if rows.is_empty() {
-                                message.push_str(" 終了できるプロセスが見つかりませんでした。");
+                                message.push_str(i18n::pick(
+                                    " No process could be quit.",
+                                    " 找不到可退出的进程。",
+                                    " 終了できるプロセスが見つかりませんでした。",
+                                ));
                             } else {
                                 let mut quit_any = false;
                                 let mut last_error: Option<String> = None;
@@ -640,13 +652,20 @@ impl App {
                                     }
                                 }
                                 if quit_any {
-                                    message.push_str(" 通常終了を依頼しました。");
+                                    message.push_str(i18n::pick(
+                                        " Requested a normal quit.",
+                                        " 已请求正常退出。",
+                                        " 通常終了を依頼しました。",
+                                    ));
                                 } else if let Some(error) = last_error {
                                     message.push(' ');
                                     message.push_str(&error);
                                 } else {
-                                    message
-                                        .push_str(" 終了できるプロセスが見つかりませんでした。");
+                                    message.push_str(i18n::pick(
+                                        " No process could be quit.",
+                                        " 找不到可退出的进程。",
+                                        " 終了できるプロセスが見つかりませんでした。",
+                                    ));
                                 }
                             }
                         }
@@ -654,7 +673,11 @@ impl App {
                 }
                 RuleAction::Trash => {
                     if self.acting || self.scanner.is_some() {
-                        message.push_str(" 別の処理が実行中のため自動整理を見送りました。");
+                        message.push_str(i18n::pick(
+                            " Skipped automatic cleanup because another operation is running.",
+                            " 正在执行其他处理，因此跳过了自动整理。",
+                            " 別の処理が実行中のため自動整理を見送りました。",
+                        ));
                     } else {
                         let matched: Vec<StorageItem> = self
                             .scan
@@ -668,19 +691,29 @@ impl App {
                             })
                             .unwrap_or_default();
                         if matched.is_empty() {
-                            message.push_str(" ゴミ箱へ移動できる対象はありませんでした。");
+                            message.push_str(i18n::pick(
+                                " No items could be moved to Trash.",
+                                " 没有可移到废纸篓的目标。",
+                                " ゴミ箱へ移動できる対象はありませんでした。",
+                            ));
                         } else {
                             let count = matched.len();
                             self.auto_trash(rule.title(), matched);
-                            message.push_str(&format!(
-                                " 対象 {count} 件のゴミ箱への移動を開始しました。"
+                            message.push_str(&i18n::pick(
+                                format!(" Started moving {count} items to Trash."),
+                                format!(" 已开始将 {count} 项移到废纸篓。"),
+                                format!(" 対象 {count} 件のゴミ箱への移動を開始しました。"),
                             ));
                         }
                     }
                 }
                 RuleAction::Delete => {
                     if self.acting || self.scanner.is_some() {
-                        message.push_str(" 別の処理が実行中のため自動削除を見送りました。");
+                        message.push_str(i18n::pick(
+                            " Skipped automatic deletion because another operation is running.",
+                            " 正在执行其他处理，因此跳过了自动删除。",
+                            " 別の処理が実行中のため自動削除を見送りました。",
+                        ));
                     } else {
                         let matched: Vec<StorageItem> = self
                             .scan
@@ -694,12 +727,18 @@ impl App {
                             })
                             .unwrap_or_default();
                         if matched.is_empty() {
-                            message.push_str(" 完全に削除できる対象はありませんでした。");
+                            message.push_str(i18n::pick(
+                                " No items could be permanently deleted.",
+                                " 没有可彻底删除的目标。",
+                                " 完全に削除できる対象はありませんでした。",
+                            ));
                         } else {
                             let count = matched.len();
                             self.auto_delete(rule.title(), matched);
-                            message.push_str(&format!(
-                                " 対象 {count} 件の完全削除を開始しました。"
+                            message.push_str(&i18n::pick(
+                                format!(" Started permanently deleting {count} items."),
+                                format!(" 已开始彻底删除 {count} 项。"),
+                                format!(" 対象 {count} 件の完全削除を開始しました。"),
                             ));
                         }
                     }
@@ -707,15 +746,25 @@ impl App {
                 RuleAction::Command => {
                     let script = rule.action_command.clone().unwrap_or_default();
                     if script.trim().is_empty() {
-                        message.push_str(" 実行するコードがありません。");
+                        message.push_str(i18n::pick(
+                            " No code to run.",
+                            " 没有要执行的代码。",
+                            " 実行するコードがありません。",
+                        ));
                     } else {
                         let envs = rule.automation_env(&message);
                         let rule_title = rule.title();
                         let proxy = self.proxy.clone();
-                        message.push_str(" コードを実行しています。");
+                        message.push_str(i18n::pick(
+                            " Running code.",
+                            " 正在执行代码。",
+                            " コードを実行しています。",
+                        ));
                         std::thread::spawn(move || {
-                            let pairs: Vec<(&str, &str)> =
-                                envs.iter().map(|(key, value)| (*key, value.as_str())).collect();
+                            let pairs: Vec<(&str, &str)> = envs
+                                .iter()
+                                .map(|(key, value)| (*key, value.as_str()))
+                                .collect();
                             let result = run_automation_script(&script, &pairs, 60)
                                 .map_err(|error| error.message);
                             let _ = proxy.send_event(UserEvent::CommandDone { rule_title, result });
@@ -743,12 +792,41 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_command_done(&mut self, rule_title: String, result: Result<String, String>) {
+    pub(crate) fn handle_command_done(
+        &mut self,
+        rule_title: String,
+        result: Result<String, String>,
+    ) {
         let (text, failed) = match result {
-            Ok(output) if output.trim().is_empty() => ("コードを実行しました。".to_string(), false),
-            Ok(output) => (format!("コードを実行しました: {}", output.trim()), false),
-            Err(error) if error.starts_with("コード") => (error, true),
-            Err(error) => (format!("コードの実行に失敗しました: {error}"), true),
+            Ok(output) if output.trim().is_empty() => (
+                i18n::pick("Code executed.", "已执行代码。", "コードを実行しました。").to_string(),
+                false,
+            ),
+            Ok(output) => (
+                i18n::pick(
+                    format!("Code executed: {}", output.trim()),
+                    format!("已执行代码：{}", output.trim()),
+                    format!("コードを実行しました: {}", output.trim()),
+                ),
+                false,
+            ),
+            Err(error)
+                if error.starts_with("コード")
+                    || error.starts_with("Could not")
+                    || error.starts_with("Code execution")
+                    || error.starts_with("无法")
+                    || error.starts_with("代码") =>
+            {
+                (error, true)
+            }
+            Err(error) => (
+                i18n::pick(
+                    format!("Code execution failed: {error}"),
+                    format!("代码执行失败：{error}"),
+                    format!("コードの実行に失敗しました: {error}"),
+                ),
+                true,
+            ),
         };
         self.record(Activity::new(
             "command",
@@ -771,7 +849,11 @@ impl App {
             return;
         }
         if strata_platform::notify(title, body).is_err() {
-            self.fail("通知を送れません。システム設定で通知の許可を確認してください。");
+            self.fail(i18n::pick(
+                "Could not send the notification. Check notification permissions in System Settings.",
+                "无法发送通知。请在系统设置中检查通知权限。",
+                "通知を送れません。システム設定で通知の許可を確認してください。",
+            ));
         }
     }
 
@@ -836,9 +918,17 @@ impl App {
             "reset",
             &limit.owner,
             if active {
-                "優先度を元に戻しました。"
+                i18n::pick(
+                    "Restored the priority.",
+                    "已恢复优先级。",
+                    "優先度を元に戻しました。",
+                )
             } else {
-                "対象が終了したか、優先度が解除されました。"
+                i18n::pick(
+                    "The target exited or the priority was cleared.",
+                    "目标已结束或优先级已解除。",
+                    "対象が終了したか、優先度が解除されました。",
+                )
             },
         ));
         Ok(())
@@ -854,7 +944,11 @@ impl App {
             .iter()
             .any(|limit| limit.pid == row.pid && limit.start == row.start)
         {
-            return Err(Failure::new("すでに優先度を下げています。"));
+            return Err(Failure::new(i18n::pick(
+                "Already lowered the priority.",
+                "已经降低了优先级。",
+                "すでに優先度を下げています。",
+            )));
         }
         let limit = ProcessPolicy::lower(row, 600, rule.map(|rule| rule.id.as_str()))?;
         let mut next = self.limits.clone();
@@ -867,16 +961,27 @@ impl App {
         let prefix = if rule.is_none() {
             ""
         } else {
-            "オートメーションを適用し、"
+            i18n::pick(
+                "Applied the automation and ",
+                "应用自动化，",
+                "オートメーションを適用し、",
+            )
         };
-        self.record(Activity::simple(
-            "lower",
-            &row.owner,
-            &format!(
+        let summary = i18n::pick(
+            format!(
+                "{prefix}lowered the priority of {} (PID {}) for 10 minutes.",
+                row.name, row.pid
+            ),
+            format!(
+                "{prefix}已将 {}（PID {}）的优先级降低 10 分钟。",
+                row.name, row.pid
+            ),
+            format!(
                 "{prefix}{}（PID {}）の優先度を10分間下げました。",
                 row.name, row.pid
             ),
-        ));
+        );
+        self.record(Activity::simple("lower", &row.owner, &summary));
         Ok(())
     }
 
@@ -890,17 +995,27 @@ impl App {
             .map(|app| strata_core::is_terminable_app(app) && app.path == row.app_path)
             .unwrap_or(false);
         if !valid || !matching {
-            return Err(Failure::new(
+            return Err(Failure::new(i18n::pick(
+                "Could not request a normal quit. Check the app state.",
+                "无法请求正常退出。请检查应用状态。",
                 "通常終了を依頼できません。アプリの状態を確認してください。",
-            ));
+            )));
         }
         strata_platform::terminate_app(row.pid).map_err(|_| {
-            Failure::new("通常終了を依頼できません。アプリの状態を確認してください。")
+            Failure::new(i18n::pick(
+                "Could not request a normal quit. Check the app state.",
+                "无法请求正常退出。请检查应用状态。",
+                "通常終了を依頼できません。アプリの状態を確認してください。",
+            ))
         })?;
         self.record(Activity::simple(
             "quit",
             &row.owner,
-            "通常終了を依頼しました。未保存の作業があると確認画面が開く場合があります。",
+            i18n::pick(
+                "Requested a normal quit. A confirmation prompt may appear if there is unsaved work.",
+                "已请求正常退出。如有未保存的工作，可能会弹出确认界面。",
+                "通常終了を依頼しました。未保存の作業があると確認画面が開く場合があります。",
+            ),
         ));
         let proxy = self.proxy.clone();
         let pid = row.pid;

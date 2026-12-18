@@ -2,8 +2,14 @@
   {
     "id": "playbook-simslim",
     "metric": "storage",
-    "owners": ["simulator", "simctl", "core simulator"],
-    "kinds": ["シミュレータ"],
+    "owners": [
+      "simulator",
+      "simctl",
+      "core simulator"
+    ],
+    "kinds": [
+      "シミュレータ"
+    ],
     "minBytes": 8589934592,
     "minMemoryBytes": 2147483648,
     "title": "iOS シミュレータを simslim で軽量化する",
@@ -12,12 +18,31 @@
     "command": "brew install mobai-app/tap/simslim && simslim on <udid>",
     "tradeoff": "Siri など一部の背景サービスを止めるため、使う検証時は解除してください。",
     "sourceUrl": "https://github.com/MobAI-App/simslim",
-    "sourceLabel": "MobAI-App/simslim"
+    "sourceLabel": "MobAI-App/simslim",
+    "en": {
+      "title": "Lighten iOS Simulators with simslim",
+      "reason": "Besides removing unused devices, you can stop unnecessary background services to save storage and memory.",
+      "next": "Delete unused devices, then lighten the ones you keep with simslim.",
+      "tradeoff": "Some background services such as Siri are stopped; undo this when you need to test them.",
+      "sourceLabel": "MobAI-App/simslim"
+    },
+    "zh": {
+      "title": "用 simslim 精简 iOS 模拟器",
+      "reason": "除了删除不用的设备，还可以停止不必要的后台服务，从而节省存储空间和内存。",
+      "next": "删除不用的设备，对保留的设备用 simslim 进行精简。",
+      "tradeoff": "会停止 Siri 等部分后台服务，需要使用这些功能测试时请先解除。",
+      "sourceLabel": "MobAI-App/simslim"
+    }
   },
   {
     "id": "playbook-docker-lightweight",
     "metric": "storage",
-    "owners": ["docker", "com.docker", "orbstack", "colima"],
+    "owners": [
+      "docker",
+      "com.docker",
+      "orbstack",
+      "colima"
+    ],
     "kinds": [],
     "minBytes": 10737418240,
     "minMemoryBytes": 2147483648,
@@ -27,12 +52,31 @@
     "command": "docker system prune",
     "tradeoff": "整理や切り替えの後は、コンテナやイメージの再作成が必要な場合があります。",
     "sourceUrl": "https://github.com/abiosoft/colima",
-    "sourceLabel": "abiosoft/colima"
+    "sourceLabel": "abiosoft/colima",
+    "en": {
+      "title": "Lighten Docker with OrbStack or Colima and clean up unused data",
+      "reason": "Docker Desktop's virtual machine uses a lot of disk and memory; cleaning unused data or switching to OrbStack or Colima reduces the load.",
+      "next": "Clean up unused containers and images, and switch to OrbStack or Colima if needed.",
+      "tradeoff": "Containers and images may need to be recreated after cleanup or migration.",
+      "sourceLabel": "abiosoft/colima"
+    },
+    "zh": {
+      "title": "用 OrbStack 或 Colima 精简 Docker 并清理未使用数据",
+      "reason": "Docker Desktop 的虚拟机会占用大量磁盘和内存，清理未使用数据或改用 OrbStack、Colima 可以减轻负担。",
+      "next": "清理未使用的容器和镜像，必要时改用 OrbStack 或 Colima。",
+      "tradeoff": "清理或切换后，可能需要重新创建容器和镜像。",
+      "sourceLabel": "abiosoft/colima"
+    }
   },
   {
     "id": "playbook-chrome-memory",
     "metric": "memory",
-    "owners": ["google chrome", "chrome", "arc", "brave"],
+    "owners": [
+      "google chrome",
+      "chrome",
+      "arc",
+      "brave"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 6442450944,
@@ -42,13 +86,35 @@
     "command": null,
     "tradeoff": "Memory Saver は非アクティブなタブを休止させ、再表示時に再読み込みが入ります。",
     "sourceUrl": "https://support.google.com/chrome/answer/12929150",
-    "sourceLabel": "Google Chrome ヘルプ"
+    "sourceLabel": "Google Chrome ヘルプ",
+    "en": {
+      "title": "Reduce memory use in Chrome / Arc / Brave",
+      "reason": "Tabs and extensions take most of the memory; Memory Saver reduces steady-state usage.",
+      "next": "Enable Memory Saver in chrome://settings/performance and use Shift+Esc to check heavy tabs and extensions.",
+      "tradeoff": "Memory Saver suspends inactive tabs and reloads them when you return.",
+      "sourceLabel": "Google Chrome Help"
+    },
+    "zh": {
+      "title": "降低 Chrome / Arc / Brave 的内存占用",
+      "reason": "内存大部分被标签页和扩展程序占用，开启内存节省程序可以减少常驻占用。",
+      "next": "在 chrome://settings/performance 启用内存节省程序，并用 Shift+Esc 检查占用高的标签页和扩展程序。",
+      "tradeoff": "内存节省程序会休眠不活跃的标签页，再次查看时需要重新加载。",
+      "sourceLabel": "Google Chrome 帮助"
+    }
   },
   {
     "id": "playbook-ai-models-offload",
     "metric": "storage",
-    "owners": ["ollama", "hugging face", "huggingface", "lm studio", "lmstudio"],
-    "kinds": ["AIモデル"],
+    "owners": [
+      "ollama",
+      "hugging face",
+      "huggingface",
+      "lm studio",
+      "lmstudio"
+    ],
+    "kinds": [
+      "AIモデル"
+    ],
     "minBytes": 10737418240,
     "minMemoryBytes": null,
     "title": "AI モデルを外付け SSD へ退避して内蔵ディスクを空ける",
@@ -57,12 +123,30 @@
     "command": "export HF_HOME=/Volumes/<SSD>/hf-cache OLLAMA_MODELS=/Volumes/<SSD>/ollama",
     "tradeoff": "利用時は外付け SSD の接続が必要で、読み込み速度は USB/SSD の性能に依存します。",
     "sourceUrl": "https://github.com/ollama/ollama/blob/main/docs/faq.md",
-    "sourceLabel": "Ollama FAQ"
+    "sourceLabel": "Ollama FAQ",
+    "en": {
+      "title": "Offload AI models to an external SSD to free internal storage",
+      "reason": "Local LLM models are large, so moving them to an external SSD frees a lot of internal disk space.",
+      "next": "Point the model storage location to an external SSD and move existing models there.",
+      "tradeoff": "The external SSD must be connected when using them, and load speed depends on the USB/SSD performance.",
+      "sourceLabel": "Ollama FAQ"
+    },
+    "zh": {
+      "title": "将 AI 模型迁移到外置 SSD，释放内置磁盘空间",
+      "reason": "本地 LLM 模型体积很大，移到外置 SSD 可以大幅释放内置磁盘空间。",
+      "next": "将模型保存位置设为外置 SSD，并把现有模型移过去。",
+      "tradeoff": "使用时需要连接外置 SSD，加载速度取决于 USB/SSD 的性能。",
+      "sourceLabel": "Ollama FAQ"
+    }
   },
   {
     "id": "playbook-electron-pwa",
     "metric": "memory",
-    "owners": ["slack", "discord", "notion"],
+    "owners": [
+      "slack",
+      "discord",
+      "notion"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 1610612736,
@@ -72,12 +156,29 @@
     "command": null,
     "tradeoff": "PWA やブラウザ版では通知やオフライン動作などが制限される場合があります。",
     "sourceUrl": "https://support.google.com/chrome/answer/9658361",
-    "sourceLabel": "Google Chrome ヘルプ"
+    "sourceLabel": "Google Chrome ヘルプ",
+    "en": {
+      "title": "Lighten Slack, Discord and Notion with PWAs or the browser",
+      "reason": "Each Electron app keeps its own Chromium runtime resident; using the browser version or a PWA reduces memory use.",
+      "next": "Use less frequent apps in the browser or open them as a PWA.",
+      "tradeoff": "PWAs and browser versions may have limitations in notifications or offline behavior.",
+      "sourceLabel": "Google Chrome Help"
+    },
+    "zh": {
+      "title": "用 PWA 或浏览器版减轻 Slack、Discord、Notion 的负担",
+      "reason": "Electron 应用会为每个应用常驻一套 Chromium 运行时，改用浏览器版或 PWA 可以降低内存占用。",
+      "next": "不常用的应用改用浏览器版，或以 PWA 形式打开。",
+      "tradeoff": "PWA 和浏览器版可能在通知、离线使用等方面有限制。",
+      "sourceLabel": "Google Chrome 帮助"
+    }
   },
   {
     "id": "playbook-homebrew-cleanup",
     "metric": "storage",
-    "owners": ["homebrew", "brew"],
+    "owners": [
+      "homebrew",
+      "brew"
+    ],
     "kinds": [],
     "minBytes": 2147483648,
     "minMemoryBytes": null,
@@ -87,12 +188,28 @@
     "command": "brew cleanup --prune=all",
     "tradeoff": "古いバージョンへ戻すときは再ダウンロードが必要になります。",
     "sourceUrl": "https://docs.brew.sh/Manpage#cleanup-options-formulacask-",
-    "sourceLabel": "Homebrew Manpage"
+    "sourceLabel": "Homebrew Manpage",
+    "en": {
+      "title": "Clean up old Homebrew caches and downloads",
+      "reason": "Homebrew keeps old versions and downloads; you can remove only what is no longer needed.",
+      "next": "Remove old downloads and caches in one go.",
+      "tradeoff": "Reverting to an old version will require downloading it again.",
+      "sourceLabel": "Homebrew Manual"
+    },
+    "zh": {
+      "title": "清理 Homebrew 的旧缓存和下载文件",
+      "reason": "Homebrew 会保留旧版本和下载文件，可以只删除不需要的部分。",
+      "next": "一次性删除旧的下载和缓存。",
+      "tradeoff": "需要回退到旧版本时要重新下载。",
+      "sourceLabel": "Homebrew 手册"
+    }
   },
   {
     "id": "playbook-mise-prune",
     "metric": "storage",
-    "owners": ["mise"],
+    "owners": [
+      "mise"
+    ],
     "kinds": [],
     "minBytes": 2147483648,
     "minMemoryBytes": null,
@@ -102,12 +219,28 @@
     "command": "mise prune",
     "tradeoff": "不要なランタイムは再インストールが必要です。",
     "sourceUrl": "https://mise.jdx.dev/cli/prune.html",
-    "sourceLabel": "mise docs"
+    "sourceLabel": "mise docs",
+    "en": {
+      "title": "Clean up old mise runtimes",
+      "reason": "mise keeps multiple versions; you can remove old versions not used by your current configuration.",
+      "next": "Delete only old runtimes that are no longer used.",
+      "tradeoff": "Removed runtimes must be reinstalled if needed again.",
+      "sourceLabel": "mise docs"
+    },
+    "zh": {
+      "title": "清理 mise 的旧运行时",
+      "reason": "mise 会保留多个版本，可以删除当前配置用不到的旧版本。",
+      "next": "只删除不再使用的旧运行时。",
+      "tradeoff": "删除的运行时需要重新安装。",
+      "sourceLabel": "mise 文档"
+    }
   },
   {
     "id": "playbook-xcode-storage",
     "metric": "storage",
-    "owners": ["xcode"],
+    "owners": [
+      "xcode"
+    ],
     "kinds": [],
     "minBytes": 5368709120,
     "minMemoryBytes": null,
@@ -117,12 +250,31 @@
     "command": "rm -rf ~/Library/Developer/Xcode/DerivedData/* && xcrun simctl delete unavailable && xcrun simctl runtime delete --notUsedSinceDays 7",
     "tradeoff": "DerivedData を削除すると、次回のビルドに時間がかかります。",
     "sourceUrl": "https://github.com/vashpan/xcode-dev-cleaner",
-    "sourceLabel": "DevCleaner for Xcode"
+    "sourceLabel": "DevCleaner for Xcode",
+    "en": {
+      "title": "Clean up Xcode DerivedData and unused simulators",
+      "reason": "Xcode accumulates DerivedData, old DeviceSupport and archives; deleting regenerable data frees a lot of space.",
+      "next": "Delete DerivedData, unavailable simulator devices, and runtimes unused for 7 or more days.",
+      "tradeoff": "Deleting DerivedData makes the next build slower.",
+      "sourceLabel": "DevCleaner for Xcode"
+    },
+    "zh": {
+      "title": "清理 Xcode 的 DerivedData 和不用的模拟器",
+      "reason": "Xcode 会积累 DerivedData、旧的 DeviceSupport 和归档文件，删除可重新生成的内容可以释放大量空间。",
+      "next": "删除 DerivedData、不可用的模拟器设备以及 7 天以上未使用的运行时。",
+      "tradeoff": "删除 DerivedData 后，下次构建会耗时更长。",
+      "sourceLabel": "DevCleaner for Xcode"
+    }
   },
   {
     "id": "playbook-vscode-cursor-memory",
     "metric": "memory",
-    "owners": ["cursor", "visual studio code", "vscode", "code helper"],
+    "owners": [
+      "cursor",
+      "visual studio code",
+      "vscode",
+      "code helper"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 2147483648,
@@ -132,12 +284,31 @@
     "command": null,
     "tradeoff": "除外したフォルダの変更はエディタで自動検知されなくなります。",
     "sourceUrl": "https://code.visualstudio.com/docs/setup/mac",
-    "sourceLabel": "VS Code Docs"
+    "sourceLabel": "VS Code Docs",
+    "en": {
+      "title": "Reduce file-watching and extension load in Cursor / VS Code",
+      "reason": "High Cursor and VS Code load is often caused by watching build output or heavy extensions.",
+      "next": "Exclude node_modules, .next and dist from file watching, and review heavy extensions.",
+      "tradeoff": "Changes in excluded folders will no longer be detected automatically by the editor.",
+      "sourceLabel": "VS Code Docs"
+    },
+    "zh": {
+      "title": "减轻 Cursor / VS Code 的文件监视和扩展负担",
+      "reason": "Cursor 和 VS Code 的负载往往来自对构建产物的文件监视或较重的扩展。",
+      "next": "从文件监视中排除 node_modules、.next 和 dist，并检查较重的扩展。",
+      "tradeoff": "被排除的文件夹中的更改不会再由编辑器自动检测。",
+      "sourceLabel": "VS Code 文档"
+    }
   },
   {
     "id": "playbook-vscode-cursor-storage",
     "metric": "storage",
-    "owners": ["cursor", "visual studio code", "vscode", "code helper"],
+    "owners": [
+      "cursor",
+      "visual studio code",
+      "vscode",
+      "code helper"
+    ],
     "kinds": [],
     "minBytes": 2147483648,
     "minMemoryBytes": null,
@@ -147,12 +318,29 @@
     "command": "rm -rf ~/Library/Application\\ Support/Cursor/CachedData/* ~/Library/Application\\ Support/Code/CachedData/*",
     "tradeoff": "次回起動時の初期読み込みが少し長くなります。",
     "sourceUrl": "https://code.visualstudio.com/docs/setup/mac",
-    "sourceLabel": "VS Code Docs"
+    "sourceLabel": "VS Code Docs",
+    "en": {
+      "title": "Clean up old Cursor / VS Code caches and workspace data",
+      "reason": "CachedData and Code Cache keep accumulating data from past updates and build states.",
+      "next": "Quit the editor and delete CachedData (settings and extensions are preserved).",
+      "tradeoff": "The first launch after cleanup takes a little longer.",
+      "sourceLabel": "VS Code Docs"
+    },
+    "zh": {
+      "title": "清理 Cursor / VS Code 的旧缓存和工作区数据",
+      "reason": "CachedData 和 Code Cache 会不断积累历次更新和构建状态的数据。",
+      "next": "退出编辑器后删除 CachedData（设置和扩展会保留）。",
+      "tradeoff": "下次启动时的首次加载会稍慢一些。",
+      "sourceLabel": "VS Code 文档"
+    }
   },
   {
     "id": "playbook-android-gradle",
     "metric": "storage",
-    "owners": ["android studio", "gradle"],
+    "owners": [
+      "android studio",
+      "gradle"
+    ],
     "kinds": [],
     "minBytes": 3221225472,
     "minMemoryBytes": null,
@@ -162,12 +350,28 @@
     "command": "rm -rf ~/.gradle/caches/build-cache-* ~/.gradle/wrapper/dists/*",
     "tradeoff": "次回のビルドで Gradle と依存関係が再ダウンロードされます。",
     "sourceUrl": "https://docs.gradle.org/current/userguide/directory_layout.html",
-    "sourceLabel": "Gradle Docs"
+    "sourceLabel": "Gradle Docs",
+    "en": {
+      "title": "Clean up old Android Studio / Gradle caches",
+      "reason": "Gradle caches accumulate past dependencies and distributions.",
+      "next": "Quit Android Studio and delete old Gradle caches.",
+      "tradeoff": "Gradle and dependencies will be downloaded again on the next build.",
+      "sourceLabel": "Gradle Docs"
+    },
+    "zh": {
+      "title": "清理 Android Studio / Gradle 的旧缓存",
+      "reason": "Gradle 缓存中会积累历史依赖和发行版。",
+      "next": "退出 Android Studio 后删除旧的 Gradle 缓存。",
+      "tradeoff": "下次构建时会重新下载 Gradle 和依赖。",
+      "sourceLabel": "Gradle 文档"
+    }
   },
   {
     "id": "playbook-spotify-background",
     "metric": "memory",
-    "owners": ["spotify"],
+    "owners": [
+      "spotify"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 1073741824,
@@ -177,12 +381,28 @@
     "command": "rm -rf ~/Library/Application\\ Support/Spotify/Storage/*",
     "tradeoff": "オフライン保存した曲は再ダウンロードが必要です。",
     "sourceUrl": "https://support.spotify.com/",
-    "sourceLabel": "Spotify サポート"
+    "sourceLabel": "Spotify サポート",
+    "en": {
+      "title": "Reduce Spotify's background helpers and growing cache",
+      "reason": "Spotify keeps helper processes running after quit and its local cache tends to grow.",
+      "next": "Turn off background launch in Login Items, and delete the cache if you don't need offline data.",
+      "tradeoff": "Offline-saved songs will need to be downloaded again.",
+      "sourceLabel": "Spotify Support"
+    },
+    "zh": {
+      "title": "减少 Spotify 的后台常驻和缓存膨胀",
+      "reason": "Spotify 退出后仍会保留常驻辅助进程，本地缓存也容易变大。",
+      "next": "在登录项中关闭后台运行权限，不需要离线内容时删除缓存。",
+      "tradeoff": "离线保存的歌曲需要重新下载。",
+      "sourceLabel": "Spotify 支持"
+    }
   },
   {
     "id": "playbook-figma-cache",
     "metric": "storage",
-    "owners": ["figma"],
+    "owners": [
+      "figma"
+    ],
     "kinds": [],
     "minBytes": 2147483648,
     "minMemoryBytes": null,
@@ -192,12 +412,34 @@
     "command": "rm -rf ~/Library/Caches/com.figma.Desktop",
     "tradeoff": "未同期の変更がないことを確認してから実行してください。",
     "sourceUrl": "https://help.figma.com/hc/en-us/articles/360040523973",
-    "sourceLabel": "Figma Help"
+    "sourceLabel": "Figma Help",
+    "en": {
+      "title": "Reset the Figma desktop local cache",
+      "reason": "Working with large designs can grow Figma's cache to several GiB and slow it down.",
+      "next": "Reset from Help > Troubleshooting, or delete the cache.",
+      "tradeoff": "Make sure there are no unsynced changes before running this.",
+      "sourceLabel": "Figma Help"
+    },
+    "zh": {
+      "title": "重置 Figma 桌面端的本地缓存",
+      "reason": "处理较大的设计稿时，Figma 缓存可能膨胀到数 GiB，导致运行变慢。",
+      "next": "从 Help > Troubleshooting 重置，或删除缓存。",
+      "tradeoff": "执行前请确认没有未同步的更改。",
+      "sourceLabel": "Figma 帮助"
+    }
   },
   {
     "id": "playbook-adobe-cc",
     "metric": "memory",
-    "owners": ["adobe", "photoshop", "premiere", "after effects", "creative cloud", "ccxprocess", "coresync"],
+    "owners": [
+      "adobe",
+      "photoshop",
+      "premiere",
+      "after effects",
+      "creative cloud",
+      "ccxprocess",
+      "coresync"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 1610612736,
@@ -207,12 +449,37 @@
     "command": null,
     "tradeoff": "Adobe Fonts やクラウド同期を使うときは Creative Cloud を手動で起動してください。",
     "sourceUrl": "https://helpx.adobe.com/jp/premiere-pro/kb/clear-cache.html",
-    "sourceLabel": "Adobe ヘルプ"
+    "sourceLabel": "Adobe ヘルプ",
+    "en": {
+      "title": "Reduce Adobe Creative Cloud background helpers and media caches",
+      "reason": "Resident processes such as CoreSync and CCXProcess consume memory and CPU.",
+      "next": "Turn off launch at login for Creative Cloud, and delete Premiere / After Effects media caches.",
+      "tradeoff": "Launch Creative Cloud manually when you need Adobe Fonts or cloud sync.",
+      "sourceLabel": "Adobe Help"
+    },
+    "zh": {
+      "title": "减少 Adobe Creative Cloud 的常驻辅助进程和媒体缓存",
+      "reason": "CoreSync、CCXProcess 等常驻进程会消耗内存和 CPU。",
+      "next": "关闭 Creative Cloud 的登录时启动，并删除 Premiere / After Effects 的媒体缓存。",
+      "tradeoff": "需要使用 Adobe Fonts 或云同步时，请手动启动 Creative Cloud。",
+      "sourceLabel": "Adobe 帮助"
+    }
   },
   {
     "id": "playbook-jetbrains-memory",
     "metric": "memory",
-    "owners": ["intellij", "webstorm", "pycharm", "goland", "rubymine", "clion", "rider", "phpstorm", "datagrip", "jetbrains"],
+    "owners": [
+      "intellij",
+      "webstorm",
+      "pycharm",
+      "goland",
+      "rubymine",
+      "clion",
+      "rider",
+      "phpstorm",
+      "datagrip",
+      "jetbrains"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 2684354560,
@@ -222,12 +489,30 @@
     "command": null,
     "tradeoff": "ヒープを下げすぎると大規模プロジェクトで動作が重くなります。",
     "sourceUrl": "https://www.jetbrains.com/help/idea/increasing-memory-heap.html",
-    "sourceLabel": "JetBrains Docs"
+    "sourceLabel": "JetBrains Docs",
+    "en": {
+      "title": "Review JetBrains IDE heap limits (-Xmx) and unused plugins",
+      "reason": "JetBrains IDEs reserve more memory with higher heap limits, and unused plugins also consume memory.",
+      "next": "Lower the heap limit in Help > Change Memory Settings and disable plugins you don't use.",
+      "tradeoff": "Setting the heap too low makes large projects sluggish.",
+      "sourceLabel": "JetBrains Docs"
+    },
+    "zh": {
+      "title": "检查 JetBrains IDE 的堆上限（-Xmx）和多余插件",
+      "reason": "JetBrains 系列 IDE 的堆上限越大，占用的内存越多，未使用的插件也会消耗内存。",
+      "next": "在 Help > Change Memory Settings 降低堆上限，并禁用不用的插件。",
+      "tradeoff": "堆设置得过低会导致大型项目运行缓慢。",
+      "sourceLabel": "JetBrains 文档"
+    }
   },
   {
     "id": "playbook-teams-zoom",
     "metric": "memory",
-    "owners": ["microsoft teams", "zoom", "zoom.us"],
+    "owners": [
+      "microsoft teams",
+      "zoom",
+      "zoom.us"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 1610612736,
@@ -237,12 +522,29 @@
     "command": "rm -rf ~/Library/Application\\ Support/Microsoft/Teams",
     "tradeoff": "Teams はキャッシュ削除後に再サインインが必要な場合があります。",
     "sourceUrl": "https://learn.microsoft.com/en-us/microsoftteams/troubleshoot/teams-administration/clear-teams-cache",
-    "sourceLabel": "Microsoft Learn"
+    "sourceLabel": "Microsoft Learn",
+    "en": {
+      "title": "Reduce Teams / Zoom meeting-app load and resident caches",
+      "reason": "Teams and Zoom stay resident after closing and use memory and CPU for caches and video processing.",
+      "next": "Fully quit from the menu bar after meetings; for Teams, consider clearing the cache or using the web version.",
+      "tradeoff": "Teams may require signing in again after clearing its cache.",
+      "sourceLabel": "Microsoft Learn"
+    },
+    "zh": {
+      "title": "减轻 Teams / Zoom 会议应用负载并清理常驻缓存",
+      "reason": "Teams 和 Zoom 关闭后仍会常驻，缓存和视频处理会占用内存和 CPU。",
+      "next": "会后从菜单栏完全退出；Teams 可考虑删除缓存或改用网页版。",
+      "tradeoff": "清除 Teams 缓存后可能需要重新登录。",
+      "sourceLabel": "Microsoft Learn"
+    }
   },
   {
     "id": "playbook-rust-cargo-sweep",
     "metric": "storage",
-    "owners": ["cargo", "rustc"],
+    "owners": [
+      "cargo",
+      "rustc"
+    ],
     "kinds": [],
     "minBytes": 4294967296,
     "minMemoryBytes": null,
@@ -252,12 +554,28 @@
     "command": "cargo install cargo-sweep && cargo sweep --dry-run --time 30",
     "tradeoff": "実際に削除する前に、対象を確認してください。",
     "sourceUrl": "https://github.com/holmgr/cargo-sweep",
-    "sourceLabel": "holmgr/cargo-sweep"
+    "sourceLabel": "holmgr/cargo-sweep",
+    "en": {
+      "title": "Clean up old Rust build artifacts with cargo-sweep",
+      "reason": "Old artifacts remain in Rust target directories and the Cargo cache.",
+      "next": "Delete only build artifacts unused for a set period.",
+      "tradeoff": "Check the targets before actually deleting them.",
+      "sourceLabel": "holmgr/cargo-sweep"
+    },
+    "zh": {
+      "title": "用 cargo-sweep 清理 Rust 的旧构建产物",
+      "reason": "Rust 的 target 和 Cargo 缓存中会残留旧的构建产物。",
+      "next": "只删除一定时间内未使用的构建产物。",
+      "tradeoff": "实际删除前请先确认目标。",
+      "sourceLabel": "holmgr/cargo-sweep"
+    }
   },
   {
     "id": "playbook-safari-memory",
     "metric": "memory",
-    "owners": ["safari"],
+    "owners": [
+      "safari"
+    ],
     "kinds": [],
     "minBytes": null,
     "minMemoryBytes": 4294967296,
@@ -267,12 +585,29 @@
     "command": null,
     "tradeoff": "タブを閉じると入力状態が失われるため、必要なページは保存してください。",
     "sourceUrl": "https://support.apple.com/ja-jp/guide/safari/sfri35610/mac",
-    "sourceLabel": "Apple サポート"
+    "sourceLabel": "Apple サポート",
+    "en": {
+      "title": "Tidy heavy tabs and extensions in Safari",
+      "reason": "Many tabs and resident extensions increase WebContent memory use.",
+      "next": "Close unused tabs and turn off unneeded extensions in Settings.",
+      "tradeoff": "Closing tabs loses their input state; save the pages you need first.",
+      "sourceLabel": "Apple Support"
+    },
+    "zh": {
+      "title": "整理 Safari 的较重标签页和扩展程序",
+      "reason": "大量标签页和常驻扩展会增加 WebContent 的内存占用。",
+      "next": "关闭不用的标签页，并在设置中关闭不需要的扩展程序。",
+      "tradeoff": "关闭标签页会丢失输入状态，请先保存需要的页面。",
+      "sourceLabel": "Apple 支持"
+    }
   },
   {
     "id": "playbook-fcp-render",
     "metric": "storage",
-    "owners": ["final cut pro", "final cut"],
+    "owners": [
+      "final cut pro",
+      "final cut"
+    ],
     "kinds": [],
     "minBytes": 5368709120,
     "minMemoryBytes": null,
@@ -282,12 +617,30 @@
     "command": null,
     "tradeoff": "元素材と編集内容は残りますが、エフェクト再生時に再レンダリングが入ります。",
     "sourceUrl": "https://support.apple.com/ja-jp/guide/final-cut-pro/ver68a8c250/mac",
-    "sourceLabel": "Apple サポート"
+    "sourceLabel": "Apple サポート",
+    "en": {
+      "title": "Clean up Final Cut Pro render files and optimized media",
+      "reason": "Final Cut Pro generates render files and optimized/proxy media inside libraries, growing to tens or hundreds of GiB.",
+      "next": "Delete render files from File > Delete Generated Library Files….",
+      "tradeoff": "Original media and edits remain, but effects will re-render during playback.",
+      "sourceLabel": "Apple Support"
+    },
+    "zh": {
+      "title": "清理 Final Cut Pro 的渲染文件和优化媒体",
+      "reason": "Final Cut Pro 会在资源库中生成渲染文件、优化媒体和代理媒体，可能膨胀到数十甚至数百 GiB。",
+      "next": "从“文件 > 删除生成的资料库文件…”删除渲染文件。",
+      "tradeoff": "原始素材和剪辑内容会保留，但播放特效时会重新渲染。",
+      "sourceLabel": "Apple 支持"
+    }
   },
   {
     "id": "playbook-davinci-cache",
     "metric": "storage",
-    "owners": ["davinci resolve", "davinci", "resolve"],
+    "owners": [
+      "davinci resolve",
+      "davinci",
+      "resolve"
+    ],
     "kinds": [],
     "minBytes": 5368709120,
     "minMemoryBytes": null,
@@ -297,12 +650,31 @@
     "command": "rm -rf ~/Movies/CacheClip/*",
     "tradeoff": "キャッシュ保存先を変更している場合はそのフォルダを確認してください。",
     "sourceUrl": "https://www.blackmagicdesign.com/support/family/davinci-resolve-and-fusion",
-    "sourceLabel": "Blackmagic Design"
+    "sourceLabel": "Blackmagic Design",
+    "en": {
+      "title": "Clean up DaVinci Resolve CacheClip (render cache)",
+      "reason": "DaVinci Resolve accumulates render cache and optimized media in CacheClip.",
+      "next": "Run Playback > Delete Render Cache > All, or delete CacheClip after quitting the app.",
+      "tradeoff": "If you changed the cache location, check that folder instead.",
+      "sourceLabel": "Blackmagic Design"
+    },
+    "zh": {
+      "title": "清理 DaVinci Resolve 的 CacheClip（渲染缓存）",
+      "reason": "DaVinci Resolve 会在 CacheClip 中积累渲染缓存和优化媒体。",
+      "next": "执行“播放 > 删除渲染缓存 > 全部”，或在退出后删除 CacheClip。",
+      "tradeoff": "如果更改过缓存保存位置，请检查对应的文件夹。",
+      "sourceLabel": "Blackmagic Design"
+    }
   },
   {
     "id": "playbook-premiere-cache",
     "metric": "storage",
-    "owners": ["adobe premiere pro", "premiere pro", "premiere", "after effects"],
+    "owners": [
+      "adobe premiere pro",
+      "premiere pro",
+      "premiere",
+      "after effects"
+    ],
     "kinds": [],
     "minBytes": 5368709120,
     "minMemoryBytes": null,
@@ -312,12 +684,28 @@
     "command": "rm -rf ~/Library/Application\\ Support/Adobe/Common/Media\\ Cache\\ Files/* ~/Library/Application\\ Support/Adobe/Common/Media\\ Cache/*",
     "tradeoff": "アプリを終了してから実行し、次回は波形などが再生成されます。",
     "sourceUrl": "https://helpx.adobe.com/jp/premiere-pro/kb/clear-cache.html",
-    "sourceLabel": "Adobe ヘルプ"
+    "sourceLabel": "Adobe ヘルプ",
+    "en": {
+      "title": "Clean up Premiere Pro / After Effects media caches",
+      "reason": "Premiere and After Effects keep accumulating media caches, and without automatic cleanup they can fill the disk.",
+      "next": "Delete from Preferences > Media Cache and enable automatic deletion by age or size limit.",
+      "tradeoff": "Run after quitting the app; waveforms and similar data will be regenerated next time.",
+      "sourceLabel": "Adobe Help"
+    },
+    "zh": {
+      "title": "清理 Premiere Pro / After Effects 的媒体缓存",
+      "reason": "Premiere 和 After Effects 会不断积累媒体缓存，如果不设置自动清理会占用大量空间。",
+      "next": "在“首选项 > 媒体缓存”中清除，并开启按天数或容量上限自动删除。",
+      "tradeoff": "请先退出应用再执行，下次打开时会重新生成波形等数据。",
+      "sourceLabel": "Adobe 帮助"
+    }
   },
   {
     "id": "playbook-capcut-cache",
     "metric": "storage",
-    "owners": ["capcut"],
+    "owners": [
+      "capcut"
+    ],
     "kinds": [],
     "minBytes": 2147483648,
     "minMemoryBytes": null,
@@ -327,12 +715,28 @@
     "command": "rm -rf ~/Movies/CapCut/User\\ Data/Cache/*",
     "tradeoff": "エフェクトや素材は次回利用時に再ダウンロードされます。",
     "sourceUrl": "https://www.capcut.com/",
-    "sourceLabel": "CapCut"
+    "sourceLabel": "CapCut",
+    "en": {
+      "title": "Clean up CapCut local caches and finished drafts",
+      "reason": "CapCut keeps a large amount of temporary effect and draft data in its cache.",
+      "next": "Clear the cache in Settings and tidy up drafts that have already been exported.",
+      "tradeoff": "Effects and media will be downloaded again the next time they are used.",
+      "sourceLabel": "CapCut"
+    },
+    "zh": {
+      "title": "清理 CapCut 的本地缓存和已完成的草稿",
+      "reason": "CapCut 会在缓存中保留大量特效和草稿的临时数据。",
+      "next": "在设置中清除缓存，并整理已经导出的草稿。",
+      "tradeoff": "特效和素材会在下次使用时重新下载。",
+      "sourceLabel": "CapCut"
+    }
   },
   {
     "id": "playbook-imovie-render",
     "metric": "storage",
-    "owners": ["imovie"],
+    "owners": [
+      "imovie"
+    ],
     "kinds": [],
     "minBytes": 3221225472,
     "minMemoryBytes": null,
@@ -342,6 +746,20 @@
     "command": null,
     "tradeoff": "元の動画素材は残りますが、次回編集時に再生成されます。",
     "sourceUrl": "https://support.apple.com/ja-jp/guide/imovie/mov3ac6d42c/mac",
-    "sourceLabel": "Apple サポート"
+    "sourceLabel": "Apple サポート",
+    "en": {
+      "title": "Clean up iMovie render files and unused events",
+      "reason": "iMovie libraries retain automatically generated render files that take up space.",
+      "next": "Run Preferences > Delete render files and tidy up unused events.",
+      "tradeoff": "Original video media remains, but it will be regenerated the next time you edit.",
+      "sourceLabel": "Apple Support"
+    },
+    "zh": {
+      "title": "清理 iMovie 的渲染文件和不用的项目事件",
+      "reason": "iMovie 资料库中会残留自动生成的渲染文件，占用存储空间。",
+      "next": "执行“偏好设置 > 删除渲染文件”，并整理不需要的事件。",
+      "tradeoff": "原始视频素材会保留，但下次编辑时会重新生成。",
+      "sourceLabel": "Apple 支持"
+    }
   }
 ]

@@ -182,6 +182,7 @@ export type Settings = {
   notify: boolean;
   menu: boolean;
   autoUpdate: boolean;
+  language?: "auto" | "en" | "zh" | "ja";
 };
 export type UpdateState = {
   status: "idle" | "unconfigured" | "checking" | "up-to-date" | "available" | "downloading" | "error";
@@ -295,6 +296,7 @@ export type Folder = {
 };
 export type Contents = { itemID: string; components: string[]; rows: Folder[]; total: number; skipped: number };
 export type Snapshot = {
+  locale?: "en" | "zh" | "ja";
   home: string;
   storePath: string;
   guardAvailable: boolean;

@@ -29,6 +29,52 @@ const HELP: &str = concat!(
     "--open は Strata で確認画面を開きます。\n"
 );
 
+const HELP_EN: &str = concat!(
+    "Strata  •  Analyze your Mac's resources locally\n",
+    "\n",
+    "strata report [--plan storage|memory|cpu] [--kind pnpm] [--owner NAME] [--folder PATH] [--limit 30 | --all] [--paths] [--text]\n",
+    "strata report [--workspace NAME] [--manager pnpm] [--purpose DEPENDENCY] [--group-by workspace,manager]\n",
+    "strata scan [same options]\n",
+    "strata live [--pid NUMBER [--open]]\n",
+    "strata live --group-by workspace,role [--limit 30 | --all]\n",
+    "strata inspect ID [--open]\n",
+    "strata review ID [ID …] [--open]\n",
+    "\n",
+    "report reads the saved scan and current load. scan measures the configured scope again.\n",
+    "--folder filters scanned data. --paths includes each path.\n",
+    "--plan limits suggestions in the report to storage, memory, or CPU.\n",
+    "--owner-id filters by group identifier. --group-by takes two attributes.\n",
+    "Attributes are owner, project, workspace, kind, manager, purpose, volume, confidence, regeneration, entity.\n",
+    "You can also group by age, frequency, safety, folder. Filter with --ATTRIBUTE VALUE.\n",
+    "live outputs one second of change per process. Standard output is JSON.\n",
+    "live grouping supports owner, project, workspace, entity, role, manager, confidence.\n",
+    "inspect examines the breakdown of a selected folder. review only rechecks before moving.\n",
+    "--open opens the review screen in Strata.\n"
+);
+
+const HELP_ZH: &str = concat!(
+    "Strata  •  在本地分析 Mac 的资源\n",
+    "\n",
+    "strata report [--plan storage|memory|cpu] [--kind pnpm] [--owner 名称] [--folder 路径] [--limit 30 | --all] [--paths] [--text]\n",
+    "strata report [--workspace 名称] [--manager pnpm] [--purpose 依赖包] [--group-by workspace,manager]\n",
+    "strata scan [相同选项]\n",
+    "strata live [--pid 数值 [--open]]\n",
+    "strata live --group-by workspace,role [--limit 30 | --all]\n",
+    "strata inspect ID [--open]\n",
+    "strata review ID [ID …] [--open]\n",
+    "\n",
+    "report 读取已保存的扫描和当前负载。scan 重新测量设置的范围。\n",
+    "--folder 筛选已扫描的数据。--paths 会包含每个路径。\n",
+    "--plan 将报告中的建议限定为存储、内存或 CPU。\n",
+    "--owner-id 按分组标识符筛选。--group-by 指定两个属性。\n",
+    "属性包括 owner, project, workspace, kind, manager, purpose, volume, confidence, regeneration, entity。\n",
+    "也可以按 age, frequency, safety, folder 汇总。使用 --属性 值 进行筛选。\n",
+    "live 输出每个进程 1 秒内的变化。标准输出为 JSON。\n",
+    "live 的分组支持 owner, project, workspace, entity, role, manager, confidence。\n",
+    "inspect 查看所选文件夹的明细。review 只在移动前重新确认。\n",
+    "--open 在 Strata 中打开确认画面。\n"
+);
+
 struct Sandbox {
     home: PathBuf,
 }
@@ -86,9 +132,14 @@ impl Sandbox {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with_lang("ja", args)
+    }
+
+    fn run_with_lang(&self, lang: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_strata-cli"))
             .args(args)
             .env("HOME", &self.home)
+            .env("STRATA_LANG", lang)
             .output()
             .unwrap()
     }
@@ -139,6 +190,41 @@ fn help_flags_match_swift_help() {
         stdout_text(&version),
         format!("strata-cli {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+#[test]
+fn help_and_errors_follow_language_setting() {
+    let sandbox = Sandbox::new();
+    for lang in ["en", "zh"] {
+        for args in [vec!["--help"], vec!["-h"], vec!["help"]] {
+            let output = sandbox.run_with_lang(lang, &args);
+            assert!(output.status.success());
+            assert!(output.stderr.is_empty());
+            assert_eq!(
+                stdout_text(&output),
+                if lang == "en" { HELP_EN } else { HELP_ZH }
+            );
+        }
+    }
+    let en_error = sandbox.run_with_lang("en", &["report", "--limit", "0"]);
+    assert_failure(&en_error, "Specify a positive count.");
+    let zh_error = sandbox.run_with_lang("zh", &["report", "--limit", "0"]);
+    assert_failure(&zh_error, "请指定正数数量。");
+    let en_bogus = sandbox.run_with_lang("en", &["bogus"]);
+    assert_failure(&en_bogus, HELP_EN.trim_end_matches('\n'));
+    let zh_bogus = sandbox.run_with_lang("zh", &["bogus"]);
+    assert_failure(&zh_bogus, HELP_ZH.trim_end_matches('\n'));
+}
+
+#[test]
+fn settings_language_overrides_environment() {
+    let sandbox = Sandbox::new();
+    let state = sandbox.state();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("settings.json"), br#"{"language":"en"}"#).unwrap();
+    let output = sandbox.run_with_lang("ja", &["--help"]);
+    assert!(output.status.success());
+    assert_eq!(stdout_text(&output), HELP_EN);
 }
 
 #[test]

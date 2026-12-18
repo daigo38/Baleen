@@ -1,5 +1,6 @@
 use super::live;
 use super::scan::{handle_valid, wide_path};
+use crate::i18n::pick;
 use crate::{
     PlatformError, RunningAppInfo, SpotlightUsage, UtTypeKind,
 };
@@ -103,7 +104,11 @@ pub fn atomic_write_private(path: &str, data: &[u8]) -> Result<(), PlatformError
     let parent = p
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .ok_or_else(|| PlatformError::Message("保存先のパスが不正です。".into()))?;
+        .ok_or_else(|| {
+            PlatformError::Message(
+                pick("Invalid save path.", "保存路径无效。", "保存先のパスが不正です。").into(),
+            )
+        })?;
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
@@ -293,14 +298,20 @@ pub fn trash_item(path: &str) -> Result<PathBuf, PlatformError> {
     }
     let result = unsafe { SHFileOperationW(&mut op) };
     if result != 0 || op.fAnyOperationsAborted != 0 {
-        return Err(PlatformError::Message(format!(
-            "ゴミ箱に移動できませんでした。({result})"
+        return Err(PlatformError::Message(pick(
+            format!("Could not move the item to the Recycle Bin. ({result})"),
+            format!("无法移到回收站。({result})"),
+            format!("ゴミ箱に移動できませんでした。({result})"),
         )));
     }
     find_recycled(path).ok_or_else(|| {
         PlatformError::Message(
-            "ゴミ箱内の移動先を取得できませんでした。エクスプローラーで確認してください。"
-                .into(),
+            pick(
+                "Could not determine the destination in the Recycle Bin. Check it in File Explorer.",
+                "无法获取回收站中的移动位置。请在文件资源管理器中确认。",
+                "ゴミ箱内の移動先を取得できませんでした。エクスプローラーで確認してください。",
+            )
+            .into(),
         )
     })
 }
@@ -377,7 +388,12 @@ pub fn is_background_priority(pid: i32) -> Result<bool, PlatformError> {
     };
     if !handle_valid(handle) {
         return Err(PlatformError::Message(
-            "プロセスの状態を確認できませんでした。".into(),
+            pick(
+                "Could not check the process state.",
+                "无法确认进程状态。",
+                "プロセスの状態を確認できませんでした。",
+            )
+            .into(),
         ));
     }
     let priority = unsafe { GetPriorityClass(handle) };
@@ -419,7 +435,14 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 pub fn terminate_app(pid: i32) -> Result<(), PlatformError> {
     if pid <= 1 {
-        return Err(PlatformError::Message("対象のアプリを確認できません。".into()));
+        return Err(PlatformError::Message(
+            pick(
+                "Could not identify the target app.",
+                "无法确认目标应用程序。",
+                "対象のアプリを確認できません。",
+            )
+            .into(),
+        ));
     }
     let mut ctx = EnumCtx {
         pid: pid as u32,
@@ -429,20 +452,42 @@ pub fn terminate_app(pid: i32) -> Result<(), PlatformError> {
         EnumWindows(Some(enum_window_proc), &mut ctx as *mut EnumCtx as LPARAM);
     }
     if ctx.hwnd.is_null() {
-        return Err(PlatformError::Message("アプリのウィンドウが見つかりません。".into()));
+        return Err(PlatformError::Message(
+            pick(
+                "Could not find the app window.",
+                "未找到应用程序窗口。",
+                "アプリのウィンドウが見つかりません。",
+            )
+            .into(),
+        ));
     }
     let ok = unsafe { PostMessageW(ctx.hwnd, WM_CLOSE, 0, 0) };
     if ok == 0 {
         return Err(PlatformError::Message(
-            "通常終了を依頼できません。アプリの状態を確認してください。".into(),
+            pick(
+                "Could not request a normal quit. Check the app's state.",
+                "无法请求正常退出。请检查应用程序的状态。",
+                "通常終了を依頼できません。アプリの状態を確認してください。",
+            )
+            .into(),
         ));
     }
     Ok(())
 }
 
 pub fn open_url(url: &str) -> Result<(), PlatformError> {
+    let failed = || {
+        PlatformError::Message(
+            pick(
+                "Could not open the URL.",
+                "无法打开 URL。",
+                "URL を開けませんでした。",
+            )
+            .into(),
+        )
+    };
     if url.is_empty() || url.contains('\0') {
-        return Err(PlatformError::Message("URL を開けませんでした。".into()));
+        return Err(failed());
     }
     let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
@@ -459,7 +504,7 @@ pub fn open_url(url: &str) -> Result<(), PlatformError> {
     if (result as isize) > 32 {
         Ok(())
     } else {
-        Err(PlatformError::Message("URL を開けませんでした。".into()))
+        Err(failed())
     }
 }
 
@@ -556,7 +601,8 @@ pub fn spotlight_usage(_path: &str) -> SpotlightUsage {
 }
 
 pub fn computer_model() -> String {
-    std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "Windows PC".to_string())
+    std::env::var("PROCESSOR_IDENTIFIER")
+        .unwrap_or_else(|_| pick("This PC", "这台电脑", "この PC").to_string())
 }
 
 pub fn computer_info() -> crate::ComputerInfo {
@@ -573,8 +619,18 @@ pub fn uttype_kind(_ext: &str) -> Option<UtTypeKind> {
 
 /// Post a Windows toast notification through the built-in notification API.
 pub fn notify(title: &str, body: &str) -> Result<(), PlatformError> {
+    let failed = || {
+        PlatformError::Message(
+            pick(
+                "Could not send the notification.",
+                "无法发送通知。",
+                "通知を送れません。",
+            )
+            .into(),
+        )
+    };
     if title.is_empty() || body.is_empty() {
-        return Err(PlatformError::Message("通知を送れません。".into()));
+        return Err(failed());
     }
     let script = concat!(
         "$ErrorActionPreference = 'Stop'\n",
@@ -606,6 +662,6 @@ pub fn notify(title: &str, body: &str) -> Result<(), PlatformError> {
     if status.success() {
         Ok(())
     } else {
-        Err(PlatformError::Message("通知を送れません。".into()))
+        Err(failed())
     }
 }

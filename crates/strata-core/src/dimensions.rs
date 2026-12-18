@@ -1,4 +1,5 @@
 use crate::classification::{Confidence, Entity};
+use crate::i18n;
 use crate::live::RuntimeRow;
 use crate::local::{epoch, key, leaf};
 use crate::storage::{InactiveBytes, StorageItem};
@@ -7,21 +8,21 @@ use serde::{Deserialize, Serialize};
 
 fn axis_title(raw: &str) -> &'static str {
     match raw {
-        "owner" => "アプリ・プロジェクト",
-        "project" => "プロジェクト",
-        "workspace" => "ワークスペース",
-        "kind" => "データの種類",
-        "manager" => "パッケージ管理",
-        "purpose" => "データの用途",
-        "volume" => "ディスク",
-        "confidence" => "分類の確度",
-        "regeneration" => "再生成の方法",
-        "entity" => "所属の種類",
-        "folder" => "フォルダ",
-        "age" => "最終アクセス",
-        "frequency" => "参照日数（30日間）",
-        "safety" => "整理の可否",
-        "role" => "プロセスの種類",
+        "owner" => i18n::pick("Apps & Projects", "应用与项目", "アプリ・プロジェクト"),
+        "project" => i18n::pick("Project", "项目", "プロジェクト"),
+        "workspace" => i18n::pick("Workspace", "工作区", "ワークスペース"),
+        "kind" => i18n::pick("Data Kind", "数据类型", "データの種類"),
+        "manager" => i18n::pick("Package Manager", "包管理器", "パッケージ管理"),
+        "purpose" => i18n::pick("Data Purpose", "数据用途", "データの用途"),
+        "volume" => i18n::pick("Disk", "磁盘", "ディスク"),
+        "confidence" => i18n::pick("Classification Confidence", "分类可信度", "分類の確度"),
+        "regeneration" => i18n::pick("Regeneration", "再生成方式", "再生成の方法"),
+        "entity" => i18n::pick("Entity Type", "所属类型", "所属の種類"),
+        "folder" => i18n::pick("Folder", "文件夹", "フォルダ"),
+        "age" => i18n::pick("Last Access", "最后访问", "最終アクセス"),
+        "frequency" => i18n::pick("Access Days (30 days)", "访问天数（30 天）", "参照日数（30日間）"),
+        "safety" => i18n::pick("Cleanup Safety", "可清理性", "整理の可否"),
+        "role" => i18n::pick("Process Type", "进程类型", "プロセスの種類"),
         _ => "",
     }
 }
@@ -55,12 +56,12 @@ pub trait ReportAxis: Sized + Copy + Eq {
 impl Entity {
     pub fn title(&self) -> &'static str {
         match self {
-            Entity::Application => "アプリ",
-            Entity::Project => "プロジェクト",
-            Entity::Folder => "フォルダ",
-            Entity::Tool => "ツール",
-            Entity::System => "システム",
-            Entity::Process => "プロセス",
+            Entity::Application => i18n::pick("App", "应用", "アプリ"),
+            Entity::Project => i18n::pick("Project", "项目", "プロジェクト"),
+            Entity::Folder => i18n::pick("Folder", "文件夹", "フォルダ"),
+            Entity::Tool => i18n::pick("Tool", "工具", "ツール"),
+            Entity::System => i18n::pick("System", "系统", "システム"),
+            Entity::Process => i18n::pick("Process", "进程", "プロセス"),
         }
     }
 }

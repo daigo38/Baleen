@@ -1,4 +1,5 @@
 import type { DataItem, Filter, FilterKey, Metric, ProcessRow, ViewState } from "./schema";
+import { intlLocale, t } from "./i18n";
 
 export const GiB = 2 ** 30,
   MiB = 2 ** 20;
@@ -10,9 +11,9 @@ export const daysAgo = (n: number | undefined, at = now()) =>
 export const shorten = (path: string, home: string) =>
   path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
 export const tail = (path: string) => path.substring(path.lastIndexOf("/") + 1);
-export const count = (n: number) => n.toLocaleString("ja-JP");
+export const count = (n: number) => n.toLocaleString(intlLocale());
 export const fixed = (n: number, places = 1) =>
-  Number(n.toFixed(places)).toLocaleString("ja-JP", { maximumFractionDigits: places });
+  Number(n.toFixed(places)).toLocaleString(intlLocale(), { maximumFractionDigits: places });
 export const size = (n: number, precise = false) => {
   if (n === 0) return "0 B";
   if (!Number.isFinite(n)) return "—";
@@ -32,50 +33,55 @@ export function percent(v?: number) {
 }
 export const format = (n: number, metric: Metric) => (metric === "cpu" ? percent(n) : size(n));
 export const fmtTime = (t: number) =>
-  new Date(t * 1000).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
-export const fmtDate = (t?: number, time = true) => {
-  if (!t) return "記録なし";
-  const d = new Date(t * 1000);
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}${time ? " " + fmtTime(t) : ""}`;
+  new Date(t * 1000).toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit", hour12: false });
+export const fmtDate = (time?: number, withTime = true) => {
+  if (!time) return t("model.noRecord");
+  const d = new Date(time * 1000);
+  const date = new Intl.DateTimeFormat(intlLocale(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+  return `${date}${withTime ? " " + fmtTime(time) : ""}`;
 };
-export function relative(t?: number) {
-  if (!t) return "記録なし";
-  const elapsed = now() - t;
-  if (elapsed < 0) return fmtDate(t, false);
-  if (elapsed < 60) return "1分以内";
-  if (elapsed < 3600) return Math.floor(elapsed / 60) + "分前";
-  if (elapsed < 86400) return Math.floor(elapsed / 3600) + "時間前";
-  if (elapsed >= 86400 * 365) return fmtDate(t, false);
-  return daysAgo(t) + "日前";
+export function relative(time?: number) {
+  if (!time) return t("model.noRecord");
+  const elapsed = now() - time;
+  if (elapsed < 0) return fmtDate(time, false);
+  if (elapsed < 60) return t("model.withinMinute");
+  if (elapsed < 3600) return t("model.minutesAgo", { n: Math.floor(elapsed / 60) });
+  if (elapsed < 86400) return t("model.hoursAgo", { n: Math.floor(elapsed / 3600) });
+  if (elapsed >= 86400 * 365) return fmtDate(time, false);
+  return t("model.daysAgo", { n: daysAgo(time) ?? Math.max(0, Math.floor(elapsed / 86400)) });
 }
-function ageLabel(t?: number) {
-  const d = daysAgo(t);
-  if (d === undefined) return "記録なし";
+function ageLabel(time?: number) {
+  const d = daysAgo(time);
+  if (d === undefined) return t("model.noRecord");
   return d < 1
-    ? "24時間以内"
+    ? t("model.age.within24h")
     : d < 7
-      ? "1〜6日前"
+      ? t("model.age.1to6")
       : d < 30
-        ? "7〜29日前"
+        ? t("model.age.7to29")
         : d < 90
-          ? "30〜89日前"
+          ? t("model.age.30to89")
           : d < 180
-            ? "90〜179日前"
-            : "180日以上前";
+            ? t("model.age.90to179")
+            : t("model.age.180plus");
 }
 function dayLabel(i: DataItem) {
-  if (!i.accessed) return "記録なし";
+  if (!i.accessed) return t("model.noRecord");
   return !i.days
-    ? "0日"
+    ? t("model.day.0")
     : i.days === 1
-      ? "1日"
+      ? t("model.day.1")
       : i.days < 4
-        ? "2〜3日"
+        ? t("model.day.2to3")
         : i.days < 8
-          ? "4〜7日"
+          ? t("model.day.4to7")
           : i.days < 15
-            ? "8〜14日"
-            : "15日以上";
+            ? t("model.day.8to14")
+            : t("model.day.15plus");
 }
 export function defaultPins(items: DataItem[], chosen?: string[]) {
   if (chosen) return chosen;
@@ -114,21 +120,51 @@ export function dimension(item: DataItem | ProcessRow, key: FilterKey) {
   return item.kind;
 }
 export const dimensionNames: Record<FilterKey, string> = {
-  owner: "アプリ・プロジェクト",
-  project: "プロジェクト",
-  workspace: "ワークスペース",
-  folder: "フォルダ",
-  volume: "ディスク",
-  entity: "所属の種類",
-  kind: "データの種類",
-  manager: "パッケージ管理",
-  purpose: "データの用途",
-  age: "最終アクセス",
-  frequency: "参照日数（30日間）",
-  safety: "整理の可否",
-  regeneration: "再生成の方法",
-  role: "プロセスの種類",
-  confidence: "分類の確度",
+  get owner() {
+    return t("dim.owner");
+  },
+  get project() {
+    return t("dim.project");
+  },
+  get workspace() {
+    return t("dim.workspace");
+  },
+  get folder() {
+    return t("dim.folder");
+  },
+  get volume() {
+    return t("dim.volume");
+  },
+  get entity() {
+    return t("dim.entity");
+  },
+  get kind() {
+    return t("dim.kind");
+  },
+  get manager() {
+    return t("dim.manager");
+  },
+  get purpose() {
+    return t("dim.purpose");
+  },
+  get age() {
+    return t("dim.age");
+  },
+  get frequency() {
+    return t("dim.frequency");
+  },
+  get safety() {
+    return t("dim.safety");
+  },
+  get regeneration() {
+    return t("dim.regeneration");
+  },
+  get role() {
+    return t("dim.role");
+  },
+  get confidence() {
+    return t("dim.confidence");
+  },
 };
 export function axisOptions(metric: Metric, side: "left" | "right"): FilterKey[] {
   const origin: FilterKey[] = ["owner", "workspace", "project", "entity"];
@@ -341,11 +377,11 @@ export function idleBins(items: DataItem[]) {
   const half = total(items, (i) => i.inactiveBytes!.atLeast180d);
   const unknown = total(items, (i) => i.inactiveBytes!.unknown);
   return [
-    { label: "7日未満", value: size - week - unknown, color: "#32b8b1" },
-    { label: "7〜29日", value: week - month, color: "#679df4" },
-    { label: "30〜89日", value: month - quarter, color: "#5969ec" },
-    { label: "90〜179日", value: quarter - half, color: "#9566dc" },
-    { label: "180日以上", value: half, color: "#d279ae" },
-    { label: "不明", value: unknown, color: "#a4acb9" },
+    { label: t("idle.under7"), value: size - week - unknown, color: "#32b8b1" },
+    { label: t("idle.7to29"), value: week - month, color: "#679df4" },
+    { label: t("idle.30to89"), value: month - quarter, color: "#5969ec" },
+    { label: t("idle.90to179"), value: quarter - half, color: "#9566dc" },
+    { label: t("idle.180plus"), value: half, color: "#d279ae" },
+    { label: t("idle.unknown"), value: unknown, color: "#a4acb9" },
   ].filter((b) => b.value > 0);
 }

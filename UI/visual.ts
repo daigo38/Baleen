@@ -108,6 +108,7 @@ import {
   Clapperboard,
 } from "lucide";
 import type { Metric, Pressure } from "./schema";
+import { t } from "./i18n";
 
 const collection = {
   Activity,
@@ -219,13 +220,31 @@ const collection = {
   Clapperboard,
 };
 export type Icon = keyof typeof collection | "Flow";
-export const metricLabel: Record<Metric, string> = { storage: "ストレージ", memory: "メモリ", cpu: "CPU" };
+export const metricLabel: Record<Metric, string> = {
+  get storage() {
+    return t("metric.storage");
+  },
+  get memory() {
+    return t("metric.memory");
+  },
+  get cpu() {
+    return t("metric.cpu");
+  },
+};
 export const metricIcon: Record<Metric, Icon> = { storage: "HardDrive", memory: "MemoryStick", cpu: "Cpu" };
 export const pressureLabel: Record<Pressure, string> = {
-  normal: "正常",
-  warning: "警告",
-  critical: "危険",
-  unknown: "不明",
+  get normal() {
+    return t("pressure.normal");
+  },
+  get warning() {
+    return t("pressure.warning");
+  },
+  get critical() {
+    return t("pressure.critical");
+  },
+  get unknown() {
+    return t("pressure.unknown");
+  },
 };
 const cache = new Map<string, string>();
 export function icon(name: Icon, size = 16, weight = 1.75) {

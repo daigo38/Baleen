@@ -1,12 +1,65 @@
 use crate::catalog::Catalog;
 use crate::classification::{Classification, NodeDependencies, ProjectContext};
 use crate::discovery::LinkedProjects;
+use crate::i18n::{self, Locale};
 use crate::local::{home, key, subpath, LocalStore};
 use crate::FileIdentity;
 use ahash::{AHashMap, AHashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use strata_platform::{current_uid, volume_info, WalkStats};
+
+/// Display name for a canonical `Kind` wire value in the requested locale.
+///
+/// Persisted values stay canonical; only prose and reports use this mapping.
+pub fn kind_display(raw: &str, loc: Locale) -> String {
+    let label = |en: &'static str, zh: &'static str, ja: &'static str| {
+        loc.pick(en, zh, ja).to_string()
+    };
+    if let Some(base) = raw.strip_suffix(Kind::SUFFIX) {
+        return loc.pick(
+            format!("{base} format"),
+            format!("{base} 格式"),
+            raw.to_string(),
+        );
+    }
+    match raw {
+        "アプリ本体" => label("Application", "应用程序", "アプリ本体"),
+        "アプリデータ" => label("App Data", "应用数据", "アプリデータ"),
+        "キャッシュ" => label("Caches", "缓存", "キャッシュ"),
+        "ビルド" => label("Builds", "构建", "ビルド"),
+        "pnpm" => label("pnpm", "pnpm", "pnpm"),
+        "npm" => label("npm", "npm", "npm"),
+        "Yarn" => label("Yarn", "Yarn", "Yarn"),
+        "Bun" => label("Bun", "Bun", "Bun"),
+        "node_modules" => label("node_modules", "node_modules", "node_modules"),
+        "Python" => label("Python", "Python", "Python"),
+        "パッケージ" => label("Packages", "软件包", "パッケージ"),
+        "開発ツール" => label("Dev Tools", "开发工具", "開発ツール"),
+        "シミュレータ" => label("Simulators", "模拟器", "シミュレータ"),
+        "仮想マシン" => label("Virtual Machines", "虚拟机", "仮想マシン"),
+        "Git" => label("Git", "Git", "Git"),
+        "ログ" => label("Logs", "日志", "ログ"),
+        "プロジェクト" => label("Projects", "项目", "プロジェクト"),
+        "メディア" => label("Media", "媒体", "メディア"),
+        "アーカイブ" => label("Archives", "归档", "アーカイブ"),
+        "書類" => label("Documents", "文稿", "書類"),
+        "AIモデル" => label("AI Models", "AI 模型", "AIモデル"),
+        "ソースコード" => label("Source Code", "源代码", "ソースコード"),
+        "設定ファイル" => label("Config Files", "配置文件", "設定ファイル"),
+        "構造化データ" => label("Structured Data", "结构化数据", "構造化データ"),
+        "データベース" => label("Databases", "数据库", "データベース"),
+        "実行ファイル" => label("Executables", "可执行文件", "実行ファイル"),
+        "ライブラリ" => label("Libraries", "库", "ライブラリ"),
+        "バイナリデータ" => label("Binary Data", "二进制数据", "バイナリデータ"),
+        "フォント" => label("Fonts", "字体", "フォント"),
+        "バックアップ" => label("Backups", "备份", "バックアップ"),
+        "ファイル管理情報" => label("File Metadata", "文件管理信息", "ファイル管理情報"),
+        "アプリ内リソース" => label("App Resources", "应用资源", "アプリ内リソース"),
+        "その他のファイル" => label("Other Files", "其他文件", "その他のファイル"),
+        _ => raw.to_string(),
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Kind(Cow<'static, str>);
@@ -153,6 +206,10 @@ impl Kind {
         &self.0
     }
 
+    pub fn display(&self, loc: Locale) -> String {
+        kind_display(&self.0, loc)
+    }
+
     fn is_standard(raw: &str) -> bool {
         matches!(
             raw,
@@ -269,16 +326,26 @@ pub enum Cleanup {
 impl Cleanup {
     pub fn effect(&self) -> &'static str {
         match self {
-            Cleanup::Build => {
-                "次回のビルドで再生成します。ビルド時間が延び、ローカルだけの成果物は失われます。"
-            }
-            Cleanup::Dependencies => {
-                "依存パッケージがなくなります。次に使う前に再インストールが必要です。"
-            }
-            Cleanup::Cache => {
-                "次回の利用時に再取得または再生成します。通信量が増える場合があります。"
-            }
-            Cleanup::Derived => "Xcode が再ビルドし、検索用の索引を作り直します。",
+            Cleanup::Build => i18n::pick(
+                "Regenerated on the next build. Build time increases and local-only output is lost.",
+                "下次构建时会重新生成。构建时间会变长，仅本地的产物会丢失。",
+                "次回のビルドで再生成します。ビルド時間が延び、ローカルだけの成果物は失われます。",
+            ),
+            Cleanup::Dependencies => i18n::pick(
+                "Dependency packages will be removed. They must be reinstalled before next use.",
+                "依赖包会被移除。下次使用前需要重新安装。",
+                "依存パッケージがなくなります。次に使う前に再インストールが必要です。",
+            ),
+            Cleanup::Cache => i18n::pick(
+                "Re-fetched or regenerated on next use. Network usage may increase.",
+                "下次使用时会重新获取或生成，可能会增加网络流量。",
+                "次回の利用時に再取得または再生成します。通信量が増える場合があります。",
+            ),
+            Cleanup::Derived => i18n::pick(
+                "Xcode will rebuild and recreate its search index.",
+                "Xcode 会重新构建并重建搜索索引。",
+                "Xcode が再ビルドし、検索用の索引を作り直します。",
+            ),
         }
     }
 }
@@ -859,6 +926,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_language() -> String {
+    "auto".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -877,6 +948,8 @@ pub struct Settings {
     pub auto_update: bool,
     #[serde(default)]
     pub external_storages: Vec<ExternalStorage>,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -893,6 +966,7 @@ impl Default for Settings {
             menu: false,
             auto_update: true,
             external_storages: Vec::new(),
+            language: default_language(),
         }
     }
 }

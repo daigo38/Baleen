@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::Failure;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -406,23 +407,32 @@ impl LocalStore {
     }
 
     pub fn prepare(&self) -> Result<(), Failure> {
+        let invalid_owner = || {
+            Failure::new(i18n::pick(
+                "Could not verify the owner or type of the save location.",
+                "无法确认保存位置的所有者或类型。",
+                "保存先の所有者または種類を確認できません。",
+            ))
+        };
         for folder in [self.root.clone(), self.logs(), self.state()] {
-            fs::create_dir_all(&folder).map_err(|_| {
-                Failure::new("保存先の所有者または種類を確認できません。")
-            })?;
+            fs::create_dir_all(&folder).map_err(|_| invalid_owner())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
             }
             let Some(identity) = FileIdentity::from_path(&folder) else {
-                return Err(Failure::new("保存先の所有者または種類を確認できません。"));
+                return Err(invalid_owner());
             };
             if identity.uid != current_uid() || !identity.is_dir || identity.is_link {
-                return Err(Failure::new("保存先の所有者または種類を確認できません。"));
+                return Err(invalid_owner());
             }
             if !Path::new(&folder).is_dir() {
-                return Err(Failure::new("保存先がフォルダではありません。"));
+                return Err(Failure::new(i18n::pick(
+                    "The save location is not a folder.",
+                    "保存位置不是文件夹。",
+                    "保存先がフォルダではありません。",
+                )));
             }
             #[cfg(unix)]
             {
@@ -441,8 +451,10 @@ impl LocalStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => {
                 self.log(&format!("Cannot read {name}"), "error", empty_values());
-                return Err(Failure::new(format!(
-                    "保存したデータ（{name}）を読み込めません。"
+                return Err(Failure::new(i18n::pick(
+                    format!("Could not read saved data ({name})."),
+                    format!("无法读取已保存的数据（{name}）。"),
+                    format!("保存したデータ（{name}）を読み込めません。"),
                 )));
             }
         };
@@ -450,8 +462,10 @@ impl LocalStore {
             Ok(value) => Ok(Some(value)),
             Err(_) => {
                 self.log(&format!("Cannot read {name}"), "error", empty_values());
-                Err(Failure::new(format!(
-                    "保存したデータ（{name}）を読み込めません。"
+                Err(Failure::new(i18n::pick(
+                    format!("Could not read saved data ({name})."),
+                    format!("无法读取已保存的数据（{name}）。"),
+                    format!("保存したデータ（{name}）を読み込めません。"),
                 )))
             }
         }
@@ -466,9 +480,11 @@ impl LocalStore {
             });
         if result.is_err() {
             self.log(&format!("Cannot write {name}"), "error", empty_values());
-            return Err(Failure::new(
+            return Err(Failure::new(i18n::pick(
+                "Could not save the result. Check permissions and free space at the save location.",
+                "无法保存结果。请检查保存位置的权限和可用空间。",
                 "結果を保存できません。保存先の権限と空き容量を確認してください。",
-            ));
+            )));
         }
         Ok(())
     }
@@ -562,10 +578,16 @@ impl LocalStore {
         let path = format!("{}/scan.lock", self.state());
         match exclusive_lock(&path) {
             Ok(lock) => Ok(ScanLease { _lock: lock }),
-            Err(PlatformError::WouldBlock) => Err(Failure::new(
+            Err(PlatformError::WouldBlock) => Err(Failure::new(i18n::pick(
+                "Another scan or cleanup is in progress. Try again after it finishes.",
+                "另一个扫描或清理正在进行中。请在完成后重试。",
                 "別のスキャンか整理が進行中です。完了後にお試しください。",
-            )),
-            Err(_) => Err(Failure::new("スキャンの保存先を確認できません。")),
+            ))),
+            Err(_) => Err(Failure::new(i18n::pick(
+                "Could not determine the scan save location.",
+                "无法确认扫描的保存位置。",
+                "スキャンの保存先を確認できません。",
+            ))),
         }
     }
 
@@ -587,10 +609,16 @@ impl ScanLease {
     pub fn acquire(path: &str) -> Result<Self, Failure> {
         match exclusive_lock(path) {
             Ok(lock) => Ok(Self { _lock: lock }),
-            Err(PlatformError::WouldBlock) => Err(Failure::new(
+            Err(PlatformError::WouldBlock) => Err(Failure::new(i18n::pick(
+                "Another scan or cleanup is in progress. Try again after it finishes.",
+                "另一个扫描或清理正在进行中。请在完成后重试。",
                 "別のスキャンか整理が進行中です。完了後にお試しください。",
-            )),
-            Err(_) => Err(Failure::new("スキャンの保存先を確認できません。")),
+            ))),
+            Err(_) => Err(Failure::new(i18n::pick(
+                "Could not determine the scan save location.",
+                "无法确认扫描的保存位置。",
+                "スキャンの保存先を確認できません。",
+            ))),
         }
     }
 }

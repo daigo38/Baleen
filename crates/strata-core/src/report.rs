@@ -2,10 +2,11 @@ use crate::actions::Activity;
 use crate::analysis::{Advice, PlanMetric, PressureEvidence, Rule};
 use crate::detection::CapacityHistory;
 use crate::dimensions::{GroupedProcesses, GroupedStorage, ProcessDimension, StorageDimension};
+use crate::i18n;
 use crate::live::{LiveSample, Pressure, RuntimeRow, SamplePoint, Usage};
 use crate::local::{compact, epoch, key, leaf, number};
 use crate::storage::{
-    Cleanup, Comparison, Kind, ScanResult, Settings, StorageItem, InactiveBytes,
+    kind_display, Cleanup, Comparison, Kind, ScanResult, Settings, StorageItem, InactiveBytes,
 };
 use ahash::AHashMap;
 use serde::Serialize;
@@ -674,7 +675,10 @@ impl Report {
         let managers_groups = group_by(&|item| StorageDimension::Manager.label(item));
         let confidence_groups = group_by(&|item| StorageDimension::Confidence.label(item));
         let owners = totals(&by_owner, limit, false);
-        let kinds = totals(&kinds_groups, usize::MAX, false);
+        let mut kinds = totals(&kinds_groups, usize::MAX, false);
+        for entry in &mut kinds {
+            entry.label = kind_display(&entry.label, i18n::locale());
+        }
         let folders = totals(&folders_groups, limit, true);
         let workspaces = totals(&workspaces_groups, limit, false);
         let volumes = totals(&volumes_groups, usize::MAX, false);
@@ -802,6 +806,7 @@ impl Report {
     }
 
     pub fn text(&self) -> String {
+        let not_measured = || i18n::pick("Not measured", "未测量", "未計測").to_string();
         let date = match self.storage_scan_at {
             Some(at) => {
                 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -818,42 +823,98 @@ impl Report {
                             dt.minute()
                         )
                     })
-                    .unwrap_or_else(|| "未計測".to_string())
+                    .unwrap_or_else(not_measured)
             }
-            None => "未計測".to_string(),
+            None => not_measured(),
         };
         let mut rows: Vec<String> = vec![
             format!("Strata　{date}"),
-            format!(
-                "内蔵ディスクの空き {} / {}",
-                number(self.primary_disk_free_bytes),
-                number(self.primary_disk_total_bytes)
+            i18n::pick(
+                format!(
+                    "Internal disk free {} / {}",
+                    number(self.primary_disk_free_bytes),
+                    number(self.primary_disk_total_bytes)
+                ),
+                format!(
+                    "内置磁盘可用 {} / {}",
+                    number(self.primary_disk_free_bytes),
+                    number(self.primary_disk_total_bytes)
+                ),
+                format!(
+                    "内蔵ディスクの空き {} / {}",
+                    number(self.primary_disk_free_bytes),
+                    number(self.primary_disk_total_bytes)
+                ),
             ),
-            format!(
-                "メモリ {} / {}　{}　スワップ {}",
-                number(self.used_ram_bytes),
-                number(self.ram_bytes),
-                self.pressure.label(),
-                number(self.swap_bytes)
+            i18n::pick(
+                format!(
+                    "Memory {} / {}　{}　Swap {}",
+                    number(self.used_ram_bytes),
+                    number(self.ram_bytes),
+                    self.pressure.label(),
+                    number(self.swap_bytes)
+                ),
+                format!(
+                    "内存 {} / {}　{}　交换区 {}",
+                    number(self.used_ram_bytes),
+                    number(self.ram_bytes),
+                    self.pressure.label(),
+                    number(self.swap_bytes)
+                ),
+                format!(
+                    "メモリ {} / {}　{}　スワップ {}",
+                    number(self.used_ram_bytes),
+                    number(self.ram_bytes),
+                    self.pressure.label(),
+                    number(self.swap_bytes)
+                ),
             ),
-            format!(
-                "CPU {}",
-                self.cpu_percent_of_machine
-                    .map(|value| format!("{value:.1}%"))
-                    .unwrap_or_else(|| "計測中".to_string())
+            i18n::pick(
+                format!(
+                    "CPU {}",
+                    self.cpu_percent_of_machine
+                        .map(|value| format!("{value:.1}%"))
+                        .unwrap_or_else(|| i18n::pick("Measuring", "测量中", "計測中").to_string())
+                ),
+                format!(
+                    "CPU {}",
+                    self.cpu_percent_of_machine
+                        .map(|value| format!("{value:.1}%"))
+                        .unwrap_or_else(|| i18n::pick("Measuring", "测量中", "計測中").to_string())
+                ),
+                format!(
+                    "CPU {}",
+                    self.cpu_percent_of_machine
+                        .map(|value| format!("{value:.1}%"))
+                        .unwrap_or_else(|| "計測中".to_string())
+                ),
             ),
-            format!(
-                "対象 {} 件・{}",
-                self.selected_items,
-                number(self.selected_bytes)
+            i18n::pick(
+                format!(
+                    "Target {} items · {}",
+                    self.selected_items,
+                    number(self.selected_bytes)
+                ),
+                format!(
+                    "目标 {} 项 · {}",
+                    self.selected_items,
+                    number(self.selected_bytes)
+                ),
+                format!(
+                    "対象 {} 件・{}",
+                    self.selected_items,
+                    number(self.selected_bytes)
+                ),
             ),
             String::new(),
-            "アプリ・プロジェクト別".to_string(),
+            i18n::pick("By App / Project", "按应用/项目", "アプリ・プロジェクト別").to_string(),
         ];
         for owner in self.owners.iter().take(10) {
             rows.push(format!("{}　{}", owner.label, number(owner.bytes)));
         }
-        rows.push("\nデータの種類別".to_string());
+        rows.push(
+            i18n::pick("\nBy Data Kind", "\n按数据类型", "\nデータの種類別").to_string(),
+        );
         for kind in &self.kinds {
             rows.push(format!("{}　{}", kind.label, number(kind.bytes)));
         }
@@ -861,12 +922,26 @@ impl Report {
             let cpu = selection
                 .cpu_percent_of_machine
                 .map(|value| format!("{value:.1}%"))
-                .unwrap_or_else(|| "未計測".to_string());
-            rows.push(format!(
-                "\n選択したプロセス {} / {} 件　メモリ {}　CPU {cpu}",
-                selection.measured_count,
-                selection.requested_count,
-                number(selection.footprint_bytes)
+                .unwrap_or_else(not_measured);
+            rows.push(i18n::pick(
+                format!(
+                    "\nSelected processes {} / {}　Memory {}　CPU {cpu}",
+                    selection.measured_count,
+                    selection.requested_count,
+                    number(selection.footprint_bytes)
+                ),
+                format!(
+                    "\n已选进程 {} / {} 项　内存 {}　CPU {cpu}",
+                    selection.measured_count,
+                    selection.requested_count,
+                    number(selection.footprint_bytes)
+                ),
+                format!(
+                    "\n選択したプロセス {} / {} 件　メモリ {}　CPU {cpu}",
+                    selection.measured_count,
+                    selection.requested_count,
+                    number(selection.footprint_bytes)
+                ),
             ));
             let cross = &selection.grouped;
             rows.push(format!("{} × {}", cross.row.title(), cross.column.title()));
@@ -874,13 +949,29 @@ impl Report {
                 let load = cell
                     .cpu_percent_of_machine
                     .map(|value| format!("{value:.1}%"))
-                    .unwrap_or_else(|| "未計測".to_string());
-                rows.push(format!(
-                    "{} × {}　{} 件　メモリ {}　CPU {load}",
-                    cell.row,
-                    cell.column,
-                    cell.process_count,
-                    number(cell.footprint_bytes)
+                    .unwrap_or_else(not_measured);
+                rows.push(i18n::pick(
+                    format!(
+                        "{} × {}　{} items　Memory {}　CPU {load}",
+                        cell.row,
+                        cell.column,
+                        cell.process_count,
+                        number(cell.footprint_bytes)
+                    ),
+                    format!(
+                        "{} × {}　{} 项　内存 {}　CPU {load}",
+                        cell.row,
+                        cell.column,
+                        cell.process_count,
+                        number(cell.footprint_bytes)
+                    ),
+                    format!(
+                        "{} × {}　{} 件　メモリ {}　CPU {load}",
+                        cell.row,
+                        cell.column,
+                        cell.process_count,
+                        number(cell.footprint_bytes)
+                    ),
                 ));
             }
             for entry in selection.rows.iter().take(8) {
@@ -911,25 +1002,60 @@ impl Report {
             .filter(|entry| entry.process_count > 0)
             .collect();
         if !active.is_empty() {
-            rows.push("\n選択した容量と、同じアプリ・プロジェクトの現在の負荷".to_string());
+            rows.push(
+                i18n::pick(
+                    "\nSelected storage and current load of the same apps / projects",
+                    "\n已选容量及相同应用/项目的当前负载",
+                    "\n選択した容量と、同じアプリ・プロジェクトの現在の負荷",
+                )
+                .to_string(),
+            );
             for entry in active.iter().take(8) {
                 let cpu = entry
                     .cpu_percent_of_machine
                     .map(|value| format!("{value:.1}%"))
-                    .unwrap_or_else(|| "未計測".to_string());
-                rows.push(format!(
-                    "{}　容量 {}　メモリ {}　CPU {cpu}",
-                    entry.owner,
-                    number(entry.selected_bytes),
-                    number(entry.footprint_bytes.unwrap_or(0))
+                    .unwrap_or_else(not_measured);
+                rows.push(i18n::pick(
+                    format!(
+                        "{}　Storage {}　Memory {}　CPU {cpu}",
+                        entry.owner,
+                        number(entry.selected_bytes),
+                        number(entry.footprint_bytes.unwrap_or(0))
+                    ),
+                    format!(
+                        "{}　容量 {}　内存 {}　CPU {cpu}",
+                        entry.owner,
+                        number(entry.selected_bytes),
+                        number(entry.footprint_bytes.unwrap_or(0))
+                    ),
+                    format!(
+                        "{}　容量 {}　メモリ {}　CPU {cpu}",
+                        entry.owner,
+                        number(entry.selected_bytes),
+                        number(entry.footprint_bytes.unwrap_or(0))
+                    ),
                 ));
             }
         }
         if let Some(change) = &self.change {
             if !change.owners.is_empty() {
-                rows.push("\n前回スキャンからの増減（絶対値の大きい順）".to_string());
+                rows.push(
+                    i18n::pick(
+                        "\nChanges since the previous scan (largest absolute change first)",
+                        "\n较上次扫描的增减（按绝对值从大到小）",
+                        "\n前回スキャンからの増減（絶対値の大きい順）",
+                    )
+                    .to_string(),
+                );
                 if change.partial || change.different_scope {
-                    rows.push("スキャン範囲の差や未計測分を含みます。".to_string());
+                    rows.push(
+                        i18n::pick(
+                            "Includes differences in scan scope and unmeasured portions.",
+                            "包含扫描范围差异和未测量部分。",
+                            "スキャン範囲の差や未計測分を含みます。",
+                        )
+                        .to_string(),
+                    );
                 }
                 for entry in change.owners.iter().take(5) {
                     let sign = if entry.delta > 0 { "+" } else { "−" };
@@ -943,18 +1069,46 @@ impl Report {
             }
         }
         if let Some(free) = &self.history24h.free_disk {
-            rows.push(format!(
-                "\n24時間の空き容量　最小 {} / 最大 {}（{} 回）",
-                number(free.minimum_bytes),
-                number(free.maximum_bytes),
-                free.samples
+            rows.push(i18n::pick(
+                format!(
+                    "\n24-hour free space　Min {} / Max {} ({} samples)",
+                    number(free.minimum_bytes),
+                    number(free.maximum_bytes),
+                    free.samples
+                ),
+                format!(
+                    "\n24 小时可用空间　最小 {} / 最大 {}（{} 次）",
+                    number(free.minimum_bytes),
+                    number(free.maximum_bytes),
+                    free.samples
+                ),
+                format!(
+                    "\n24時間の空き容量　最小 {} / 最大 {}（{} 回）",
+                    number(free.minimum_bytes),
+                    number(free.maximum_bytes),
+                    free.samples
+                ),
             ));
         }
-        rows.push("\nメモリ使用量の目安".to_string());
+        rows.push(
+            i18n::pick(
+                "\nMemory usage by app",
+                "\n内存使用概览",
+                "\nメモリ使用量の目安",
+            )
+            .to_string(),
+        );
         for entry in self.top_memory.iter().take(5) {
             rows.push(format!("{}　{}", entry.owner, number(entry.footprint_bytes)));
         }
-        rows.push("\nCPU 使用率（Mac 全体を 100% として計算）".to_string());
+        rows.push(
+            i18n::pick(
+                "\nCPU usage (whole Mac = 100%)",
+                "\nCPU 使用率（整台 Mac 按 100% 计算）",
+                "\nCPU 使用率（Mac 全体を 100% として計算）",
+            )
+            .to_string(),
+        );
         for entry in self.top_cpu.iter().take(5) {
             rows.push(format!(
                 "{}　{:.1}%",
@@ -963,12 +1117,23 @@ impl Report {
             ));
         }
         let plan_title = match &self.plan {
-            Some(plan) => format!("{}の提案", plan.label()),
-            None => "提案".to_string(),
+            Some(plan) => i18n::pick(
+                format!("{} suggestions", plan.label()),
+                format!("{}建议", plan.label()),
+                format!("{}の提案", plan.label()),
+            ),
+            None => i18n::pick("Suggestions", "建议", "提案").to_string(),
         };
         rows.push(format!("\n{plan_title}"));
         if self.plan.is_some() && self.advice.is_empty() {
-            rows.push("現在、提案はありません。".to_string());
+            rows.push(
+                i18n::pick(
+                    "There are currently no suggestions.",
+                    "目前没有建议。",
+                    "現在、提案はありません。",
+                )
+                .to_string(),
+            );
         }
         for advice in &self.advice {
             rows.push(format!(

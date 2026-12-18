@@ -2,6 +2,7 @@ import type { Rule, RuleAction, Snapshot, Page, Settings, DataItem, Trigger } fr
 import { attrs, button, chip, empty, esc, glyphButton, icon, pressureLabel } from "./visual";
 import type { Icon } from "./visual";
 import { fmtDate, now, relative, shorten, size } from "./model";
+import { labelKind, labelOwner, t, type MessageKey } from "./i18n";
 
 export function toggle(key: string, on: boolean, label: string, value?: string) {
   return `<button role="switch" aria-label="${esc(label)}" aria-checked="${on}" class="switch ${on ? "on" : ""}" ${attrs(key, value)}><i></i></button>`;
@@ -19,7 +20,7 @@ export function optionList(
     .join("");
 }
 export function ageSelector(settings: Settings) {
-  return `<select data-setting="age" aria-label="整理を提案するまでの日数">${optionList([7, 14, 30, 60, 90, 180], settings.age, (n) => n + "日以上")}</select>`;
+  return `<select data-setting="age" aria-label="${esc(t("pages.ageAria"))}">${optionList([7, 14, 30, 60, 90, 180], settings.age, (n) => t("pages.daysPlus", { n }))}</select>`;
 }
 const triggerIcons: Record<Trigger, Icon> = {
   storage: "Layers",
@@ -32,30 +33,52 @@ const triggerIcons: Record<Trigger, Icon> = {
   storageDelta: "ArrowUp",
   schedule: "Clock",
 };
+function subjectLabel(owner?: string, target?: string) {
+  const parts = [owner ? labelOwner(owner) : "", target ? labelKind(target) : ""].filter(Boolean);
+  return parts.length === 2
+    ? t("rule.ofJoin", { a: parts[0], b: parts[1] })
+    : parts[0] || t("rule.scanTotal");
+}
 function triggerSummary(r: Rule) {
   const window = r.windowMinutes ?? (r.trigger === "memoryDelta" ? 15 : 60);
   switch (r.trigger) {
     case "storage":
-      return `${[r.storageOwner, r.target].filter(Boolean).join(" の ") || "スキャン対象の合計"} が ${r.threshold} GiB 以上`;
+      return t("rule.trigStorage", { subject: subjectLabel(r.storageOwner, r.target), threshold: r.threshold });
     case "free":
-      return `内蔵ディスクの空きが ${r.threshold} GiB 以下`;
+      return t("rule.trigFree", { threshold: r.threshold });
     case "memoryFree":
-      return `メモリ残量が ${r.threshold} GiB 以下（${r.seconds}秒）`;
+      return t("rule.trigMemoryFree", { threshold: r.threshold, seconds: r.seconds });
     case "pressure":
-      return `メモリの警告・危険が ${r.seconds} 秒続いたとき`;
+      return t("rule.trigPressure", { seconds: r.seconds });
     case "cpu":
-      return `${r.target || "Mac 全体"} の CPU 使用率が ${r.threshold}% 以上で ${r.seconds} 秒続いたとき`;
+      return t("rule.trigCpu", {
+        target: r.target ? labelOwner(r.target) : t("rule.wholeMac"),
+        threshold: r.threshold,
+        seconds: r.seconds,
+      });
     case "memoryDelta":
       return r.target
-        ? `直近${window}分で ${r.target} のメモリ使用量が ${r.threshold} GiB 以上増加`
-        : `直近${window}分でメモリ使用量が ${r.threshold} GiB 以上増加`;
+        ? t("rule.trigMemoryDeltaTarget", {
+            window,
+            target: labelOwner(r.target),
+            threshold: r.threshold,
+          })
+        : t("rule.trigMemoryDelta", { window, threshold: r.threshold });
     case "freeDelta":
-      return `直近${window}分で内蔵ディスクの空きが ${r.threshold} GiB 以上減少`;
+      return t("rule.trigFreeDelta", { window, threshold: r.threshold });
     case "storageDelta":
-      return `${[r.storageOwner, r.target].filter(Boolean).join(" の ") || "スキャン対象の合計"} が前回のスキャンから ${r.threshold} GiB 以上増加`;
+      return t("rule.trigStorageDelta", {
+        subject: subjectLabel(r.storageOwner, r.target),
+        threshold: r.threshold,
+      });
     case "schedule":
-      if (r.scheduleKind === "interval") return `${r.intervalMinutes ?? 60}分ごと`;
-      return `毎日 ${String(r.scheduleHour ?? 0).padStart(2, "0")}:${String(r.scheduleMinute ?? 0).padStart(2, "0")}`;
+      if (r.scheduleKind === "interval") return t("rule.trigInterval", { n: r.intervalMinutes ?? 60 });
+      return t("rule.trigDaily", {
+        time:
+          String(r.scheduleHour ?? 0).padStart(2, "0") +
+          ":" +
+          String(r.scheduleMinute ?? 0).padStart(2, "0"),
+      });
   }
 }
 function processTarget(r: Rule) {
@@ -69,55 +92,65 @@ function actionSummary(r: Rule) {
   switch (r.action) {
     case "throttle": {
       const target = processTarget(r);
-      return target ? `${target} を背面で優先度を下げる` : "背面で優先度を下げる";
+      return target
+        ? t("rule.actThrottleTarget", { target: labelOwner(target) })
+        : t("rule.actThrottle");
     }
     case "quit": {
       const target = processTarget(r);
-      return target ? `${target} を通常終了` : "アプリを通常終了";
+      return target ? t("rule.actQuitTarget", { target: labelOwner(target) }) : t("rule.actQuit");
     }
     case "trash": {
       const subject =
         r.actionOwner && r.actionTarget
-          ? `${r.actionOwner} の ${r.actionTarget}`
-          : r.actionOwner || r.actionTarget || "整理対象";
-      return `${subject}をゴミ箱へ移動`;
+          ? t("rule.ofJoin", { a: labelOwner(r.actionOwner), b: labelKind(r.actionTarget) })
+          : r.actionOwner
+            ? labelOwner(r.actionOwner)
+            : r.actionTarget
+              ? labelKind(r.actionTarget)
+              : t("rule.defaultSubject");
+      return t("rule.actTrash", { subject });
     }
     case "delete": {
       const subject =
         r.actionOwner && r.actionTarget
-          ? `${r.actionOwner} の ${r.actionTarget}`
-          : r.actionOwner || r.actionTarget || "整理対象";
-      return `${subject}を完全に削除`;
+          ? t("rule.ofJoin", { a: labelOwner(r.actionOwner), b: labelKind(r.actionTarget) })
+          : r.actionOwner
+            ? labelOwner(r.actionOwner)
+            : r.actionTarget
+              ? labelKind(r.actionTarget)
+              : t("rule.defaultSubject");
+      return t("rule.actDelete", { subject });
     }
     case "command": {
       const line = (r.actionCommand || "")
         .split(/\r?\n/)
         .map((text) => text.trim())
         .find((text) => text && !text.startsWith("#!"));
-      if (!line) return "コードを実行";
+      if (!line) return t("rule.actCommand");
       return line.length > 48 ? line.slice(0, 48) + "…" : line;
     }
     default:
-      return "通知して履歴に記録";
+      return t("rule.actNotify");
   }
 }
 export function describeRule(r: Rule) {
   return `${triggerSummary(r)} → ${actionSummary(r)}`;
 }
-const templateDefs: [Trigger, RuleAction, string][] = [
-  ["schedule", "trash", "定期クリーンアップ"],
-  ["memoryFree", "quit", "メモリ残量でアプリを停止"],
-  ["memoryDelta", "notify", "メモリ増加量を検知"],
-  ["freeDelta", "trash", "ディスク急減で自動整理"],
-  ["storage", "trash", "容量上限でゴミ箱へ移動"],
-  ["cpu", "throttle", "CPU 高負荷を背面で抑制"],
+const templateDefs: [Trigger, RuleAction, MessageKey][] = [
+  ["schedule", "trash", "rule.tplCleanup"],
+  ["memoryFree", "quit", "rule.tplMemoryQuit"],
+  ["memoryDelta", "notify", "rule.tplMemoryDelta"],
+  ["freeDelta", "trash", "rule.tplFreeDelta"],
+  ["storage", "trash", "rule.tplStorage"],
+  ["cpu", "throttle", "rule.tplCpu"],
 ];
 function rulePage(s: Snapshot) {
   const templates = templateDefs
     .map(
       ([type, action, name]) =>
         `<button class="rule-template" ${attrs("new-trigger", type)} data-rule-action="${action}">
-    <span class="symbol ${type}">${icon(triggerIcons[type], 20)}</span><span><b>${name}</b></span>${icon("Plus", 16)}
+    <span class="symbol ${type}">${icon(triggerIcons[type], 20)}</span><span><b>${esc(t(name))}</b></span>${icon("Plus", 16)}
   </button>`,
     )
     .join("");
@@ -126,28 +159,28 @@ function rulePage(s: Snapshot) {
       (rule) => `<div class="rule-row">
     <span class="symbol ${rule.trigger}">${icon(triggerIcons[rule.trigger], 20)}</span>
     <button ${attrs("edit-rule", rule.id)}><strong>${esc(describeRule(rule))}</strong>
-    <small>${rule.last ? "前回 " + fmtDate(rule.last) : "まだ検出されていません"}</small></button>
-    ${glyphButton("edit-rule", "編集", "Settings2", rule.id)}${toggle("toggle-rule", rule.enabled, "オートメーションを有効にする", rule.id)}
+    <small>${rule.last ? t("rules.lastRun", { date: fmtDate(rule.last) }) : t("rules.never")}</small></button>
+    ${glyphButton("edit-rule", t("rules.edit"), "Settings2", rule.id)}${toggle("toggle-rule", rule.enabled, t("rules.enableAria"), rule.id)}
   </div>`,
     )
     .join("");
-  return `<section class="panel"><div class="panel-title"><h2>マイオートメーション</h2></div>
-  ${active || empty("ShieldCheck", "オートメーションを作成", "設定した条件に当てはまると、指定したアクションを実行します。")}
-  <div class="subnote">${icon("Info", 14)}Strata の起動中に監視・実行します。</div></section>
-  <div class="group-title"><h2>テンプレート</h2></div><div class="rule-templates">${templates}</div>
+  return `<section class="panel"><div class="panel-title"><h2>${t("rules.mine")}</h2></div>
+  ${active || empty("ShieldCheck", t("rules.emptyTitle"), t("rules.emptyDetail"))}
+  <div class="subnote">${icon("Info", 14)}${t("rules.note")}</div></section>
+  <div class="group-title"><h2>${t("rules.templates")}</h2></div><div class="rule-templates">${templates}</div>
   <section class="panel">${monitorSettings(s.settings)}</section>`;
 }
 function monitorSettings(v: Settings) {
   return (
     settingLine(
-      "macOS に通知する",
-      "同じ条件の通知は、いったん解消してから最短10分後に再開します。",
-      toggle("setting", v.notify, "macOS に通知する", "notify"),
+      t("rules.notifyTitle"),
+      t("rules.notifyDesc"),
+      toggle("setting", v.notify, t("rules.notifyTitle"), "notify"),
     ) +
     settingLine(
-      "容量を再計測する間隔",
-      "容量オートメーションが有効なときに、スキャンを繰り返します。",
-      `<select data-setting="interval" aria-label="再計測の間隔">${optionList([30, 60, 180, 360, 720, 1440], v.interval, (n) => (Number(n) >= 60 ? Number(n) / 60 + "時間" : n + "分"))}</select>`,
+      t("rules.intervalTitle"),
+      t("rules.intervalDesc"),
+      `<select data-setting="interval" aria-label="${esc(t("rules.intervalAria"))}">${optionList([30, 60, 180, 360, 720, 1440], v.interval, (n) => (Number(n) >= 60 ? t("unit.hours", { n: Number(n) / 60 }) : t("unit.minutes", { n })))}</select>`,
     )
   );
 }
@@ -169,9 +202,12 @@ function historyPage(s: Snapshot) {
   const limits = s.limits
     .map((i) =>
       settingLine(
-        i.owner + " · " + i.name,
-        "PID " + i.pid + "　残り約 " + Math.max(0, Math.ceil((i.until - now()) / 60)) + " 分",
-        button("reset", "優先度を戻す", "RotateCcw", i.pid + "-" + i.start),
+        labelOwner(i.owner) + " · " + i.name,
+        t("history.pidRemaining", {
+          pid: i.pid,
+          minutes: Math.max(0, Math.ceil((i.until - now()) / 60)),
+        }),
+        button("reset", t("history.restorePriority"), "RotateCcw", i.pid + "-" + i.start),
       ),
     )
     .join("");
@@ -182,13 +218,25 @@ function historyPage(s: Snapshot) {
       <b>${esc(e.target)}</b><p>${esc(e.message)} ${e.bytes ? size(e.bytes) : ""}</p>
       ${e.record ? `<small class="selectable">${esc(shorten(e.record.source, s.home))}</small>` : ""}
     </div><div class="event-end"><small>${fmtDate(e.at)}</small>
-    ${e.purged ? chip("削除済み") : e.record && !e.restored ? button("restore", "元に戻す", "Undo2", e.id, "soft") + button("purge", "完全に削除…", "Trash2", e.id, "quiet red") : e.restored ? chip("復元済み", "green") : ""}</div>
+    ${e.purged ? chip(t("history.purgedChip")) : e.record && !e.restored ? button("restore", t("history.restore"), "Undo2", e.id, "soft") + button("purge", t("history.purge"), "Trash2", e.id, "quiet red") : e.restored ? chip(t("history.restoredChip"), "green") : ""}</div>
   </article>`,
     )
     .join("");
-  return `${limits ? `<section class="panel"><div class="panel-title"><h2>優先度を調整中</h2></div>${limits}</section>` : ""}
-  <section class="panel"><div class="panel-title"><h2>操作と検出の履歴</h2>${chip(s.events.length + " 件")}</div>
-    ${events || empty("History", "まだ履歴はありません", "整理した項目の復元やオートメーションの結果を、ここで確認できます。")}</section>`;
+  return `${limits ? `<section class="panel"><div class="panel-title"><h2>${t("history.adjusting")}</h2></div>${limits}</section>` : ""}
+  <section class="panel"><div class="panel-title"><h2>${t("history.eventsTitle")}</h2>${chip(t("history.eventsCount", { n: s.events.length }))}</div>
+    ${events || empty("History", t("history.emptyTitle"), t("history.emptyDetail"))}</section>`;
+}
+function languageLabel(value: string) {
+  switch (value) {
+    case "en":
+      return t("settings.languageEn");
+    case "zh":
+      return t("settings.languageZh");
+    case "ja":
+      return t("settings.languageJa");
+    default:
+      return t("settings.languageAuto");
+  }
 }
 function settingsPage(s: Snapshot) {
   const a = s.settings;
@@ -198,10 +246,13 @@ function settingsPage(s: Snapshot) {
     .map((path) =>
       settingLine(
         shorten(path, s.home),
-        s.scan?.unavailable.includes(path)
-          ? "読み取れません。場所とアクセス権を確認してください。"
-          : "",
-        toggle("automatic-folder", selected.includes(path), shorten(path, s.home) + " をスキャン", path),
+        s.scan?.unavailable.includes(path) ? t("settings.unreadable") : "",
+        toggle(
+          "automatic-folder",
+          selected.includes(path),
+          t("settings.scanPath", { path: shorten(path, s.home) }),
+          path,
+        ),
       ),
     )
     .join("");
@@ -210,18 +261,18 @@ function settingsPage(s: Snapshot) {
       (group) =>
         `<div class="linked-list">${settingLine(
           group.folder,
-          "対象外のリンク先があります",
-          button("linked-folders", group.targets.length + " 件を追加", "Plus", group.id),
+          t("settings.linkedMissing"),
+          button("linked-folders", t("settings.addCount", { n: group.targets.length }), "Plus", group.id),
         )}
-      <details><summary>リンク先を確認</summary><ul class="path-list selectable">${group.targets.map((path) => `<li>${esc(path)}</li>`).join("")}</ul></details></div>`,
+      <details><summary>${t("settings.showLinks")}</summary><ul class="path-list selectable">${group.targets.map((path) => `<li>${esc(path)}</li>`).join("")}</ul></details></div>`,
     )
     .join("");
   const fields = a.folders
     .map((path) =>
       settingLine(
         shorten(path, s.home),
-        s.scan?.unavailable.includes(path) ? "接続先またはアクセス権を確認してください。" : "",
-        button("remove-folder", "対象から外す", "Minus", path, "quiet"),
+        s.scan?.unavailable.includes(path) ? t("settings.checkPath") : "",
+        button("remove-folder", t("settings.removeFolder"), "Minus", path, "quiet"),
       ),
     )
     .join("");
@@ -231,49 +282,46 @@ function settingsPage(s: Snapshot) {
         .map((st) =>
           settingLine(
             st.name,
-            (st.kind === "cloud" ? "クラウド" : "外付け SSD") + "　·　" + shorten(st.path, s.home),
-            `<div class="inline-buttons"><label class="storage-symlink"><input type="checkbox" data-action="toggle-external-storage-symlink" data-value="${esc(st.id)}" ${st.symlink ? "checked" : ""}>元の場所にシンボリックリンクを残す</label>${button("remove-external-storage", "解除", "Minus", st.id, "quiet")}</div>`,
+            (st.kind === "cloud" ? t("storage.cloud") : t("storage.ssd")) + "　·　" + shorten(st.path, s.home),
+            `<div class="inline-buttons"><label class="storage-symlink"><input type="checkbox" data-action="toggle-external-storage-symlink" data-value="${esc(st.id)}" ${st.symlink ? "checked" : ""}>${t("settings.keepSymlink")}</label>${button("remove-external-storage", t("settings.removeStorage"), "Minus", st.id, "quiet")}</div>`,
           ),
         )
         .join("")
-    : settingLine(
-        "未登録",
-        "外付け SSD やクラウド同期フォルダを登録すると、最適化プランから退避できます。",
-        "",
-      );
+    : settingLine(t("settings.noStorage"), t("settings.noStorageDesc"), "");
   const update = s.update ?? { status: "idle" as const, message: "" };
   const updateBusy = update.status === "checking" || update.status === "downloading";
   const updateButtons =
     (updateBusy
-      ? `<button class="button" disabled>${icon("RefreshCw", 15)}アップデートを確認</button>`
-      : button("check-update", "アップデートを確認", "RefreshCw")) +
+      ? `<button class="button" disabled>${icon("RefreshCw", 15)}${t("settings.checkUpdate")}</button>`
+      : button("check-update", t("settings.checkUpdate"), "RefreshCw")) +
     (update.status === "available"
-      ? button("install-update", "今すぐアップデートして再起動", "Download", undefined, "primary")
+      ? button("install-update", t("settings.updateNow"), "Download", undefined, "primary")
       : "");
-  return `<section class="panel"><div class="panel-title"><h2>スキャンの範囲</h2>${button("scope", "対象を確認", "List")}</div>
+  return `<section class="panel"><div class="panel-title"><h2>${t("settings.scanScope")}</h2>${button("scope", t("settings.checkScope"), "List")}</div>
    ${roots}
-   ${settingLine("追加フォルダ", "", button("add-folder", "フォルダを追加", "FolderPlus"))}
+   ${settingLine(t("settings.addFolderTitle"), "", button("add-folder", t("settings.addFolder"), "FolderPlus"))}
    ${fields}
    ${linked}
-   ${settingLine("整理を提案するまでの日数", "参照と更新の両方がない期間で判定します。", ageSelector(a))}
-   ${a.ignore.length ? settingLine("提案から除外した項目", a.ignore.length + " 件", button("ignored", "除外を管理", "List")) : ""}
+   ${settingLine(t("settings.ageTitle"), t("settings.ageDesc"), ageSelector(a))}
+   ${a.ignore.length ? settingLine(t("settings.ignoredTitle"), t("settings.ignoredCount", { n: a.ignore.length }), button("ignored", t("settings.manageIgnored"), "List")) : ""}
  </section>
- <section class="panel"><div class="panel-title"><h2>外部ストレージ</h2>${button("external-storage-sheet", "追加・管理", "FolderPlus")}</div>
+ <section class="panel"><div class="panel-title"><h2>${t("settings.externalTitle")}</h2>${button("external-storage-sheet", t("settings.addManage"), "FolderPlus")}</div>
    ${storageRows}
  </section>
- <section class="panel"><div class="panel-title"><h2>計測と通知</h2></div>
-   ${settingLine("メニューバーにメモリ使用率を表示", "ウインドウを閉じている間も計測を続けます。", toggle("setting", a.menu, "メニューバーに表示", "menu"))}
-   ${s.guardAvailable ? settingLine("Memory Guard の履歴を使う", "この Mac にあるメモリとディスクの空き容量の記録を使います。", toggle("setting", a.guardHistory, "Memory Guard を使う", "guardHistory")) : ""}
+ <section class="panel"><div class="panel-title"><h2>${t("settings.measureTitle")}</h2></div>
+   ${settingLine(t("settings.menuTitle"), t("settings.menuDesc"), toggle("setting", a.menu, t("settings.menuToggle"), "menu"))}
+   ${s.guardAvailable ? settingLine(t("settings.guardTitle"), t("settings.guardDesc"), toggle("setting", a.guardHistory, t("settings.guardToggle"), "guardHistory")) : ""}
    ${monitorSettings(a)}
+   ${settingLine(t("settings.languageTitle"), t("settings.languageDesc"), `<select data-language aria-label="${esc(t("settings.languageAria"))}">${optionList(["auto", "en", "zh", "ja"], a.language ?? "auto", (n) => languageLabel(String(n)))}</select>`)}
  </section>
- <section class="panel"><div class="panel-title"><h2>アップデート</h2>${update.status === "available" && update.version ? chip("v" + update.version, "green") : ""}</div>
+ <section class="panel"><div class="panel-title"><h2>${t("settings.updateTitle")}</h2>${update.status === "available" && update.version ? chip("v" + update.version, "green") : ""}</div>
    ${settingLine("Strata v" + s.appVersion, update.message ?? "", `<div class="inline-buttons">${updateButtons}</div>`)}
    ${update.status === "available" && update.notes ? `<p class="footnote">${esc(update.notes).replaceAll("\n", "<br>")}</p>` : ""}
-   ${settingLine("起動時にアップデートを確認", "", toggle("setting", a.autoUpdate, "起動時にアップデートを確認", "autoUpdate"))}
+   ${settingLine(t("settings.checkAtLaunch"), "", toggle("setting", a.autoUpdate, t("settings.checkAtLaunchToggle"), "autoUpdate"))}
  </section>
- <section class="panel"><div class="panel-title"><h2>この Mac 内のデータ</h2></div>
-   ${settingLine("AI 用のレポート", "", button("export", "AI に渡す", "Braces"))}
-   <p class="footnote">計測結果と設定は ${esc(s.storePath)} に保存します。アプリを前面にした回数は約30日、負荷の記録は24時間分を保持します。ファイルの本文、プロセスの起動引数、環境変数は収集しません。</p>
+ <section class="panel"><div class="panel-title"><h2>${t("settings.localDataTitle")}</h2></div>
+   ${settingLine(t("settings.aiReport"), "", button("export", t("dash.export"), "Braces"))}
+   <p class="footnote">${t("settings.localDataNote", { path: s.storePath })}</p>
  </section>`;
 }
 export function page(name: Exclude<Page, "map" | "plan">, s: Snapshot) {
@@ -284,16 +332,18 @@ export function page(name: Exclude<Page, "map" | "plan">, s: Snapshot) {
 }
 export function condition(item: DataItem) {
   return item.cleanup === "dependencies"
-    ? "次に使う前に依存パッケージを再インストールします。"
+    ? t("condition.dependencies")
     : item.cleanup === "build"
-      ? "ビルドで再生成します。ローカルだけの成果物が含まれていないか確認してください。"
+      ? t("condition.build")
       : item.cleanup === "derived"
-        ? "次のビルドと索引の作成に時間がかかります。"
+        ? t("condition.derived")
         : item.cleanup === "cache"
-          ? "再取得や再生成が必要になる場合があります。"
-          : "復元方法を一律に判断できないため、Strata での移動は対象外です。";
+          ? t("condition.cache")
+          : t("condition.other");
 }
 export function statusText(s: Snapshot) {
   const live = s.live;
-  return live ? `${pressureLabel[live.pressure]}　·　最終計測 ${relative(live.at)}` : "計測中";
+  return live
+    ? t("status.live", { pressure: pressureLabel[live.pressure], relative: relative(live.at) })
+    : t("status.measuring");
 }

@@ -3,15 +3,20 @@ use ahash::AHashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use strata_core::{
-    compact, epoch, new_uuid, number, Activity, CleanupService, DeleteAction, ExternalStorage,
-    ExternalStorageKind, Failure, Inspector, LocalStore, OffloadOutcome, OffloadService,
-    PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension, StorageItem,
+    compact, epoch, i18n, new_uuid, number, Activity, CleanupService, DeleteAction,
+    ExternalStorage, ExternalStorageKind, Failure, Inspector, LocalStore, OffloadOutcome,
+    OffloadService, PlanMetric, ProcessDimension, Report, ReportOptions, Review, StorageDimension,
+    StorageItem,
 };
 
 impl App {
     pub(crate) fn review(&mut self, ids: Vec<String>) {
         if ids.is_empty() || self.scanner.is_some() || self.acting || self.reviewing {
-            self.fail("スキャンまたは実行中の処理が終わってからお試しください。");
+            self.fail(i18n::pick(
+                "Wait for the scan or current operation to finish, then try again.",
+                "请在扫描或正在进行的处理结束后再试。",
+                "スキャンまたは実行中の処理が終わってからお試しください。",
+            ));
             return;
         }
         let keys: AHashSet<String> = ids.iter().cloned().collect();
@@ -27,7 +32,11 @@ impl App {
             })
             .unwrap_or_default();
         if keys.len() != items.len() {
-            self.fail("対象が見つかりません。スキャン結果を確認してください。");
+            self.fail(i18n::pick(
+                "The item was not found. Check the scan results.",
+                "找不到目标。请检查扫描结果。",
+                "対象が見つかりません。スキャン結果を確認してください。",
+            ));
             return;
         }
         self.reviewed.clear();
@@ -60,7 +69,11 @@ impl App {
         self.review_ticket = None;
         self.reviewing = false;
         if self.scan.as_ref().map(|scan| scan.at) != stamp || self.scanner.is_some() {
-            self.fail("計測結果が変わりました。対象を選び直してください。");
+            self.fail(i18n::pick(
+                "The measurements have changed. Select the items again.",
+                "测量结果已变化。请重新选择目标。",
+                "計測結果が変わりました。対象を選び直してください。",
+            ));
             return;
         }
         let allowed = result.can_proceed && result.allowed();
@@ -81,7 +94,11 @@ impl App {
             || !matches_reviewed
             || self.testing
         {
-            self.fail("対象と影響をもう一度確認してください。");
+            self.fail(i18n::pick(
+                "Review the items and their impact again.",
+                "请再次确认目标与影响。",
+                "対象と影響をもう一度確認してください。",
+            ));
             return;
         }
         self.acting = true;
@@ -99,7 +116,12 @@ impl App {
             };
             if store.scan_version() != version {
                 let _ = proxy.send_event(UserEvent::TrashFailed(
-                    "別のスキャンが完了しました。対象を再確認してください。".to_string(),
+                    i18n::pick(
+                        "Another scan has completed. Review the items again.",
+                        "另一项扫描已完成。请重新确认目标。",
+                        "別のスキャンが完了しました。対象を再確認してください。",
+                    )
+                    .to_string(),
                 ));
                 return;
             }
@@ -118,12 +140,20 @@ impl App {
                         })
                         .is_err()
                     {
-                        return Err(Failure::new("履歴を保存できません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Could not save the history.",
+                            "无法保存历史。",
+                            "履歴を保存できません。",
+                        )));
                     }
                     match receiver.recv() {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(error)) => Err(error),
-                        Err(_) => Err(Failure::new("履歴を保存できません。")),
+                        Err(_) => Err(Failure::new(i18n::pick(
+                            "Could not save the history.",
+                            "无法保存历史。",
+                            "履歴を保存できません。",
+                        ))),
                     }
                 });
                 match result {
@@ -168,16 +198,32 @@ impl App {
         destination: ExternalStorage,
     ) -> Result<(), Failure> {
         if items.is_empty() {
-            return Err(Failure::new("退避する項目を選択してください。"));
+            return Err(Failure::new(i18n::pick(
+                "Select items to offload.",
+                "请选择要转移的项目。",
+                "退避する項目を選択してください。",
+            )));
         }
         if self.acting || self.reviewing {
-            return Err(Failure::new("別の処理を実行中です。"));
+            return Err(Failure::new(i18n::pick(
+                "Another operation is running.",
+                "正在执行其他处理。",
+                "別の処理を実行中です。",
+            )));
         }
         if self.scanner.is_some() {
-            return Err(Failure::new("スキャンが終わってからお試しください。"));
+            return Err(Failure::new(i18n::pick(
+                "Try again after the scan finishes.",
+                "请在扫描结束后再试。",
+                "スキャンが終わってからお試しください。",
+            )));
         }
         if self.testing {
-            return Err(Failure::new("この操作は利用できません。"));
+            return Err(Failure::new(i18n::pick(
+                "This operation is not available.",
+                "此操作不可用。",
+                "この操作は利用できません。",
+            )));
         }
         self.acting = true;
         let destination_name = destination.name.clone();
@@ -193,12 +239,20 @@ impl App {
                     })
                     .is_err()
                 {
-                    return Err(Failure::new("履歴を保存できません。"));
+                    return Err(Failure::new(i18n::pick(
+                        "Could not save the history.",
+                        "无法保存历史。",
+                        "履歴を保存できません。",
+                    )));
                 }
                 match receiver.recv() {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(error)) => Err(error),
-                    Err(_) => Err(Failure::new("履歴を保存できません。")),
+                    Err(_) => Err(Failure::new(i18n::pick(
+                        "Could not save the history.",
+                        "无法保存历史。",
+                        "履歴を保存できません。",
+                    ))),
                 }
             });
             let _ = proxy.send_event(UserEvent::OffloadDone {
@@ -220,7 +274,8 @@ impl App {
         if !outcome.moved_ids.is_empty() {
             if let Some(scan) = &mut self.scan {
                 scan.comparison = None;
-                scan.items.retain(|item| !outcome.moved_ids.contains(&item.id));
+                scan.items
+                    .retain(|item| !outcome.moved_ids.contains(&item.id));
             }
             if let Some(scan) = self.scan.clone() {
                 self.save(&scan, "scan");
@@ -232,54 +287,110 @@ impl App {
         let moved = outcome.moved_ids.len();
         let failed = outcome.failed;
         let message = if outcome.history_error {
-            format!(
-                "履歴に書き込めなかったため、残りの退避を中止しました。{} 件を退避しました。",
-                moved
+            i18n::pick(
+                format!(
+                    "Could not write to the history, so the remaining offload was stopped. {moved} items were offloaded."
+                ),
+                format!(
+                    "无法写入历史，因此已中止剩余的转移。已转移 {moved} 项。"
+                ),
+                format!(
+                    "履歴に書き込めなかったため、残りの退避を中止しました。{} 件を退避しました。",
+                    moved
+                ),
             )
         } else if destination_kind == ExternalStorageKind::Cloud && moved > 0 {
             if outcome.pending_sync == 0 && outcome.evicted > 0 && failed == 0 {
-                format!(
-                    "{} 件を{}へ退避し、ローカル複製を解放しました（{}）。",
-                    moved,
-                    destination_name,
-                    number(outcome.moved_bytes)
+                i18n::pick(
+                    format!(
+                        "{moved} items offloaded to {destination_name} and local copies released ({}).",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "已将 {moved} 项转移到 {destination_name}，并释放了本地副本（{}）。",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "{} 件を{}へ退避し、ローカル複製を解放しました（{}）。",
+                        moved,
+                        destination_name,
+                        number(outcome.moved_bytes)
+                    ),
                 )
             } else if failed == 0 {
+                i18n::pick(
+                    format!(
+                        "{moved} items moved to {destination_name} ({}). Local copies will be released once upload completes, increasing internal SSD free space.",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "已将 {moved} 项移动到 {destination_name}（{}）。上传完成后释放本地副本，可增加内置 SSD 的可用空间。",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "{} 件を{}へ移動しました（{}）。アップロード完了後にローカル複製が解放されると内蔵 SSD の空きが増えます。",
+                        moved,
+                        destination_name,
+                        number(outcome.moved_bytes)
+                    ),
+                )
+            } else {
+                i18n::pick(
+                    format!(
+                        "{moved} items moved to {destination_name} ({}). Free space increases after upload completes. {failed} items could not be offloaded.",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "已将 {moved} 项移动到 {destination_name}（{}）。上传完成后可用空间会增加。{failed} 项无法转移。",
+                        number(outcome.moved_bytes)
+                    ),
+                    format!(
+                        "{} 件を{}へ移動しました（{}）。アップロード完了後に空きが増えます。{} 件は退避できませんでした。",
+                        moved,
+                        destination_name,
+                        number(outcome.moved_bytes),
+                        failed
+                    ),
+                )
+            }
+        } else if moved == 0 && failed > 0 {
+            outcome.failures.first().cloned().unwrap_or_else(|| {
+                i18n::pick("Could not offload.", "无法转移。", "退避できませんでした。").to_string()
+            })
+        } else if failed == 0 {
+            i18n::pick(
                 format!(
-                    "{} 件を{}へ移動しました（{}）。アップロード完了後にローカル複製が解放されると内蔵 SSD の空きが増えます。",
+                    "{moved} items offloaded to {destination_name} ({}).",
+                    number(outcome.moved_bytes)
+                ),
+                format!(
+                    "已将 {moved} 项转移到 {destination_name}（{}）。",
+                    number(outcome.moved_bytes)
+                ),
+                format!(
+                    "{} 件を{}へ退避しました（{}）。",
                     moved,
                     destination_name,
                     number(outcome.moved_bytes)
-                )
-            } else {
+                ),
+            )
+        } else {
+            i18n::pick(
                 format!(
-                    "{} 件を{}へ移動しました（{}）。アップロード完了後に空きが増えます。{} 件は退避できませんでした。",
+                    "{moved} items offloaded to {destination_name} ({}). {failed} items could not be offloaded.",
+                    number(outcome.moved_bytes)
+                ),
+                format!(
+                    "已将 {moved} 项转移到 {destination_name}（{}）。{failed} 项无法转移。",
+                    number(outcome.moved_bytes)
+                ),
+                format!(
+                    "{} 件を{}へ退避しました（{}）。{} 件は退避できませんでした。",
                     moved,
                     destination_name,
                     number(outcome.moved_bytes),
                     failed
-                )
-            }
-        } else if moved == 0 && failed > 0 {
-            outcome
-                .failures
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "退避できませんでした。".to_string())
-        } else if failed == 0 {
-            format!(
-                "{} 件を{}へ退避しました（{}）。",
-                moved,
-                destination_name,
-                number(outcome.moved_bytes)
-            )
-        } else {
-            format!(
-                "{} 件を{}へ退避しました（{}）。{} 件は退避できませんでした。",
-                moved,
-                destination_name,
-                number(outcome.moved_bytes),
-                failed
+                ),
             )
         };
         self.emit("done", ResultMessage::new(message, None));
@@ -317,7 +428,12 @@ impl App {
                     failed: total,
                     history_error: false,
                     error: Some(
-                        "別のスキャンが完了したため自動整理を見送りました。".to_string(),
+                        i18n::pick(
+                            "Skipped automatic cleanup because another scan has completed.",
+                            "由于另一项扫描已完成，已跳过自动整理。",
+                            "別のスキャンが完了したため自動整理を見送りました。",
+                        )
+                        .to_string(),
                     ),
                 });
                 return;
@@ -338,12 +454,20 @@ impl App {
                         })
                         .is_err()
                     {
-                        return Err(Failure::new("履歴を保存できません。"));
+                        return Err(Failure::new(i18n::pick(
+                            "Could not save the history.",
+                            "无法保存历史。",
+                            "履歴を保存できません。",
+                        )));
                     }
                     match receiver.recv() {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(error)) => Err(error),
-                        Err(_) => Err(Failure::new("履歴を保存できません。")),
+                        Err(_) => Err(Failure::new(i18n::pick(
+                            "Could not save the history.",
+                            "无法保存历史。",
+                            "履歴を保存できません。",
+                        ))),
                     }
                 });
                 match result {
@@ -418,7 +542,12 @@ impl App {
                     failed: total,
                     history_error: false,
                     error: Some(
-                        "別のスキャンが完了したため自動削除を見送りました。".to_string(),
+                        i18n::pick(
+                            "Skipped automatic deletion because another scan has completed.",
+                            "由于另一项扫描已完成，已跳过自动删除。",
+                            "別のスキャンが完了したため自動削除を見送りました。",
+                        )
+                        .to_string(),
                     ),
                 });
                 return;
@@ -432,12 +561,20 @@ impl App {
                     })
                     .is_err()
                 {
-                    return Err(Failure::new("履歴を保存できません。"));
+                    return Err(Failure::new(i18n::pick(
+                        "Could not save the history.",
+                        "无法保存历史。",
+                        "履歴を保存できません。",
+                    )));
                 }
                 match receiver.recv() {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(error)) => Err(error),
-                    Err(_) => Err(Failure::new("履歴を保存できません。")),
+                    Err(_) => Err(Failure::new(i18n::pick(
+                        "Could not save the history.",
+                        "无法保存历史。",
+                        "履歴を保存できません。",
+                    ))),
                 }
             });
             drop(lease);
@@ -475,7 +612,11 @@ impl App {
         }
         self.refresh(false, false, false);
         if let Some(message) = error {
-            let text = format!("自動削除を実行できませんでした。{message}");
+            let text = i18n::pick(
+                format!("Could not run automatic deletion. {message}"),
+                format!("无法执行自动删除。{message}"),
+                format!("自動削除を実行できませんでした。{message}"),
+            );
             self.record(Activity::new(
                 "delete",
                 &rule_title,
@@ -493,19 +634,38 @@ impl App {
         }
         let deleted = deleted_ids.len();
         let text = if history_error {
-            format!(
-                "{deleted} 件を完全に削除しましたが、履歴に書き込めないため残りの処理を中止しました。"
+            i18n::pick(
+                format!(
+                    "Permanently deleted {deleted} items, but stopped the remaining operation because the history could not be written."
+                ),
+                format!(
+                    "已彻底删除 {deleted} 项，但无法写入历史，因此已中止剩余处理。"
+                ),
+                format!(
+                    "{deleted} 件を完全に削除しましたが、履歴に書き込めないため残りの処理を中止しました。"
+                ),
             )
         } else if failed == 0 {
-            format!(
-                "{} 件を完全に削除しました（{}）。",
-                deleted,
-                number(deleted_bytes)
+            i18n::pick(
+                format!(
+                    "Permanently deleted {deleted} items ({}).",
+                    number(deleted_bytes)
+                ),
+                format!("已彻底删除 {deleted} 项（{}）。", number(deleted_bytes)),
+                format!(
+                    "{} 件を完全に削除しました（{}）。",
+                    deleted,
+                    number(deleted_bytes)
+                ),
             )
         } else {
-            format!(
-                "{} 件を完全に削除し、{} 件を見送りました。",
-                deleted, failed
+            i18n::pick(
+                format!("Permanently deleted {deleted} items and skipped {failed}."),
+                format!("已彻底删除 {deleted} 项，跳过 {failed} 项。"),
+                format!(
+                    "{} 件を完全に削除し、{} 件を見送りました。",
+                    deleted, failed
+                ),
             )
         };
         self.record(if history_error {
@@ -545,7 +705,11 @@ impl App {
         }
         self.refresh(false, false, false);
         if let Some(message) = error {
-            let text = format!("自動整理を実行できませんでした。{message}");
+            let text = i18n::pick(
+                format!("Could not run automatic cleanup. {message}"),
+                format!("无法执行自动整理。{message}"),
+                format!("自動整理を実行できませんでした。{message}"),
+            );
             self.record(Activity::new(
                 "trash",
                 &rule_title,
@@ -563,17 +727,35 @@ impl App {
         }
         let moved = moved_ids.len();
         let text = if history_error {
-            format!("{moved} 件をゴミ箱に移動しましたが、履歴に書き込めないため残りの処理を中止しました。")
+            i18n::pick(
+                format!(
+                    "Moved {moved} items to Trash, but stopped the remaining operation because the history could not be written."
+                ),
+                format!(
+                    "已将 {moved} 项移到废纸篓，但无法写入历史，因此已中止剩余操作。"
+                ),
+                format!(
+                    "{moved} 件をゴミ箱に移動しましたが、履歴に書き込めないため残りの処理を中止しました。"
+                ),
+            )
         } else if failed == 0 {
-            format!(
-                "{} 件をゴミ箱に移動しました（{}）。",
-                moved,
-                number(moved_bytes)
+            i18n::pick(
+                format!("Moved {moved} items to Trash ({}).", number(moved_bytes)),
+                format!("已将 {moved} 项移到废纸篓（{}）。", number(moved_bytes)),
+                format!(
+                    "{} 件をゴミ箱に移動しました（{}）。",
+                    moved,
+                    number(moved_bytes)
+                ),
             )
         } else {
-            format!(
-                "{} 件をゴミ箱に移動し、{} 件を見送りました。",
-                moved, failed
+            i18n::pick(
+                format!("Moved {moved} items to Trash and skipped {failed}."),
+                format!("已将 {moved} 项移到废纸篓，跳过 {failed} 项。"),
+                format!(
+                    "{} 件をゴミ箱に移動し、{} 件を見送りました。",
+                    moved, failed
+                ),
             )
         };
         self.record(if history_error {
@@ -611,22 +793,43 @@ impl App {
         self.refresh(false, false, false);
         if !history_available {
             let last = failures.last().cloned().unwrap_or_default();
-            self.fail(&format!(
-                "{last} 履歴に書き込めないため、残りの処理を中止しました。"
+            self.fail(&i18n::pick(
+                format!("{last} Stopped the remaining operation because the history could not be written."),
+                format!("{last} 无法写入历史，因此已中止剩余操作。"),
+                format!("{last} 履歴に書き込めないため、残りの処理を中止しました。"),
             ));
             return;
         }
         let failed = failures.len();
         let text = if failed == 0 {
-            format!(
-                "{} 件をゴミ箱に移動しました。履歴から復元できます。",
-                moved.len()
+            i18n::pick(
+                format!(
+                    "Moved {} items to Trash. You can restore them from Activity History.",
+                    moved.len()
+                ),
+                format!("已将 {} 项移到废纸篓。可从执行历史中还原。", moved.len()),
+                format!(
+                    "{} 件をゴミ箱に移動しました。履歴から復元できます。",
+                    moved.len()
+                ),
             )
         } else {
-            format!(
-                "{} 件を移動し、{} 件を見送りました。履歴に理由を記録しました。",
-                moved.len(),
-                failed
+            i18n::pick(
+                format!(
+                    "Moved {} items and skipped {} items. The reasons are recorded in Activity History.",
+                    moved.len(),
+                    failed
+                ),
+                format!(
+                    "已移动 {} 项，跳过 {} 项。原因已记录在执行历史中。",
+                    moved.len(),
+                    failed
+                ),
+                format!(
+                    "{} 件を移動し、{} 件を見送りました。履歴に理由を記録しました。",
+                    moved.len(),
+                    failed
+                ),
             )
         };
         self.emit("done", ResultMessage::new(text, Some("history")));
@@ -635,43 +838,63 @@ impl App {
 
     pub(crate) fn confirm_purge(&mut self, id: String) {
         if self.testing || self.acting {
-            self.fail("削除できる対象はありません。");
+            self.fail(i18n::pick(
+                "There is nothing to delete.",
+                "没有可删除的目标。",
+                "削除できる対象はありません。",
+            ));
             return;
         }
         let Some(event) = self
             .events
             .iter()
-            .find(|event| event.id == id && event.record.is_some() && !event.purged && !event.restored)
+            .find(|event| {
+                event.id == id && event.record.is_some() && !event.purged && !event.restored
+            })
             .cloned()
         else {
-            self.fail("削除できる対象はありません。");
+            self.fail(i18n::pick(
+                "There is nothing to delete.",
+                "没有可删除的目标。",
+                "削除できる対象はありません。",
+            ));
             return;
         };
         let Some(receipt) = event.record.clone() else {
-            self.fail("削除できる対象はありません。");
+            self.fail(i18n::pick(
+                "There is nothing to delete.",
+                "没有可删除的目标。",
+                "削除できる対象はありません。",
+            ));
             return;
         };
-        let description = format!(
-            "{}（{}）\n{}\n\nこの操作は取り消せません。ほかのゴミ箱の項目は残します。",
-            event.target,
-            number(event.bytes.unwrap_or(0)),
-            compact(&receipt.source)
+        let target = &event.target;
+        let bytes = number(event.bytes.unwrap_or(0));
+        let source = compact(&receipt.source);
+        let description = i18n::pick(
+            format!("{target} ({bytes})\n{source}\n\nThis action cannot be undone. Other Trash items are kept."),
+            format!("{target}（{bytes}）\n{source}\n\n此操作无法撤销。其他废纸篓项目将保留。"),
+            format!("{target}（{bytes}）\n{source}\n\nこの操作は取り消せません。ほかのゴミ箱の項目は残します。"),
         );
+        let cancel_label = i18n::pick("Cancel", "取消", "キャンセル").to_string();
+        let confirm_label = i18n::pick("Delete Permanently", "彻底删除", "完全に削除").to_string();
         #[cfg(target_os = "macos")]
-        let buttons = rfd::MessageButtons::OkCancelCustom(
-            "キャンセル".to_string(),
-            "完全に削除".to_string(),
-        );
+        let buttons =
+            rfd::MessageButtons::OkCancelCustom(cancel_label.clone(), confirm_label.clone());
         #[cfg(not(target_os = "macos"))]
         let buttons = rfd::MessageButtons::OkCancel;
         let decision = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title("この1件を完全に削除しますか？")
+            .set_title(i18n::pick(
+                "Permanently delete this item?",
+                "要彻底删除此项目吗？",
+                "この1件を完全に削除しますか？",
+            ))
             .set_description(description)
             .set_buttons(buttons)
             .show();
         let confirmed = matches!(decision, rfd::MessageDialogResult::Ok)
-            || matches!(&decision, rfd::MessageDialogResult::Custom(label) if label == "完全に削除");
+            || matches!(&decision, rfd::MessageDialogResult::Custom(label) if label == &confirm_label);
         if !confirmed {
             return;
         }
@@ -702,7 +925,14 @@ impl App {
                 self.sample();
                 self.emit(
                     "done",
-                    ResultMessage::new("選択した1件だけを完全に削除しました。", Some("history")),
+                    ResultMessage::new(
+                        i18n::pick(
+                            "Permanently deleted only the selected item.",
+                            "已仅彻底删除选中的 1 项。",
+                            "選択した1件だけを完全に削除しました。",
+                        ),
+                        Some("history"),
+                    ),
                 );
             }
             Err(message) => {
@@ -715,7 +945,7 @@ impl App {
                 self.record(Activity::new(
                     "purge",
                     &target,
-                    "削除できませんでした。",
+                    i18n::pick("Could not delete.", "无法删除。", "削除できませんでした。"),
                     None,
                     None,
                     true,
@@ -729,11 +959,19 @@ impl App {
 
     pub(crate) fn restore_event(&mut self, id: String) {
         if self.acting || self.testing {
-            self.fail("復元対象が見つかりません。");
+            self.fail(i18n::pick(
+                "The item to restore was not found.",
+                "找不到要还原的目标。",
+                "復元対象が見つかりません。",
+            ));
             return;
         }
         let Some(event) = self.events.iter().find(|event| event.id == id).cloned() else {
-            self.fail("復元対象が見つかりません。");
+            self.fail(i18n::pick(
+                "The item to restore was not found.",
+                "找不到要还原的目标。",
+                "復元対象が見つかりません。",
+            ));
             return;
         };
         if let Some(scanner) = &self.scanner {
@@ -768,7 +1006,14 @@ impl App {
                 self.refresh(false, false, false);
                 self.emit(
                     "done",
-                    ResultMessage::new("元の場所へ戻しました。", Some("history")),
+                    ResultMessage::new(
+                        i18n::pick(
+                            "Restored to the original location.",
+                            "已还原到原位置。",
+                            "元の場所へ戻しました。",
+                        ),
+                        Some("history"),
+                    ),
                 );
                 if self.scanner.is_some() {
                     self.pending_scan = true;
@@ -824,14 +1069,15 @@ impl App {
             ProcessDimension::pair(axes.as_deref())
         };
         let Some(live) = self.live.clone() else {
-            return Err(Failure::new("最初の計測をお待ちください。"));
+            return Err(Failure::new(i18n::pick(
+                "Wait for the first measurement.",
+                "请等待首次测量。",
+                "最初の計測をお待ちください。",
+            )));
         };
-        let wanted = ids.as_ref().map(|values| {
-            values
-                .iter()
-                .cloned()
-                .collect::<AHashSet<String>>()
-        });
+        let wanted = ids
+            .as_ref()
+            .map(|values| values.iter().cloned().collect::<AHashSet<String>>());
         let items: Vec<StorageItem> = self
             .scan
             .as_ref()
@@ -848,11 +1094,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let process_tokens = tokens.map(|values| {
-            values
-                .into_iter()
-                .collect::<AHashSet<String>>()
-        });
+        let process_tokens = tokens.map(|values| values.into_iter().collect::<AHashSet<String>>());
         let options = ReportOptions {
             rules: self.rules.clone(),
             events: self.events.clone(),
@@ -882,33 +1124,80 @@ impl App {
         );
         if format == "file" {
             let target = rfd::FileDialog::new()
-                .set_title("分析結果を保存")
+                .set_title(i18n::pick(
+                    "Save Analysis Report",
+                    "保存分析结果",
+                    "分析結果を保存",
+                ))
                 .add_filter("JSON", &["json"])
                 .set_file_name(format!("Strata-{}.json", epoch()))
                 .save_file();
             let Some(target) = target else {
                 return Ok(());
             };
-            let data = serde_json::to_vec_pretty(&report)
-                .map_err(|_| Failure::new("ファイルを保存できませんでした。"))?;
+            let data = serde_json::to_vec_pretty(&report).map_err(|_| {
+                Failure::new(i18n::pick(
+                    "Could not save the file.",
+                    "无法保存文件。",
+                    "ファイルを保存できませんでした。",
+                ))
+            })?;
             if std::fs::write(&target, data).is_err() {
-                return Err(Failure::new("ファイルを保存できませんでした。"));
+                return Err(Failure::new(i18n::pick(
+                    "Could not save the file.",
+                    "无法保存文件。",
+                    "ファイルを保存できませんでした。",
+                )));
             }
-            self.emit("done", ResultMessage::new("分析結果を保存しました。", None));
+            self.emit(
+                "done",
+                ResultMessage::new(
+                    i18n::pick(
+                        "Analysis report saved.",
+                        "已保存分析结果。",
+                        "分析結果を保存しました。",
+                    ),
+                    None,
+                ),
+            );
             return Ok(());
         }
         let value = if format == "json" {
-            serde_json::to_string(&report)
-                .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?
+            serde_json::to_string(&report).map_err(|_| {
+                Failure::new(i18n::pick(
+                    "Could not copy to the clipboard.",
+                    "无法复制到剪贴板。",
+                    "クリップボードにコピーできませんでした。",
+                ))
+            })?
         } else {
             report.text()
         };
-        let mut clipboard = arboard::Clipboard::new()
-            .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
-        clipboard
-            .set_text(value)
-            .map_err(|_| Failure::new("クリップボードにコピーできませんでした。"))?;
-        self.emit("done", ResultMessage::new("クリップボードにコピーしました。", None));
+        let mut clipboard = arboard::Clipboard::new().map_err(|_| {
+            Failure::new(i18n::pick(
+                "Could not copy to the clipboard.",
+                "无法复制到剪贴板。",
+                "クリップボードにコピーできませんでした。",
+            ))
+        })?;
+        clipboard.set_text(value).map_err(|_| {
+            Failure::new(i18n::pick(
+                "Could not copy to the clipboard.",
+                "无法复制到剪贴板。",
+                "クリップボードにコピーできませんでした。",
+            ))
+        })?;
+        self.emit(
+            "done",
+            ResultMessage::new(
+                i18n::pick(
+                    "Copied to the clipboard.",
+                    "已复制到剪贴板。",
+                    "クリップボードにコピーしました。",
+                ),
+                None,
+            ),
+        );
         Ok(())
     }
 }

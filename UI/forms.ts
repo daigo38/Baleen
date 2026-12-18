@@ -14,6 +14,7 @@ import type {
 } from "./schema";
 import type { Sheet } from "./details";
 import { note } from "./details";
+import { labelDimensionValue, labelKind, labelOwner, t, type MessageKey } from "./i18n";
 
 export function categories(s: Snapshot) {
   const grouped = new Map<string, number>();
@@ -25,35 +26,35 @@ export function pinsSheet(s: Snapshot): Sheet {
   const options = categories(s);
   const pins = defaultPins(s.scan?.items || [], s.settings.pins);
   return {
-    title: "よく見る種類をピン留め",
+    title: t("pins.title"),
     body: !options.length
-      ? "スキャンが終わると、ここから種類を選べます。"
+      ? t("pins.empty")
       : `<div class="pins-edit">${options
           .map(
             ([k, n]) =>
-              `<button ${attrs("pin-toggle", k)}>${badge(k)}<span>${esc(k)}</span><small>${size(n)}</small>${icon(pins.includes(k) ? "Check" : "Plus", 16)}</button>`,
+              `<button ${attrs("pin-toggle", k)}>${badge(k)}<span>${esc(labelKind(k))}</span><small>${size(n)}</small>${icon(pins.includes(k) ? "Check" : "Plus", 16)}</button>`,
           )
           .join("")}</div>`,
     foot:
-      (s.settings.pins ? button("auto-pins", "自動選択に戻す", "RotateCcw") : "") +
-      button("close", "完了", undefined, undefined, "primary"),
+      (s.settings.pins ? button("auto-pins", t("pins.auto"), "RotateCcw") : "") +
+      button("close", t("pins.done"), undefined, undefined, "primary"),
   };
 }
 export function ignoredSheet(s: Snapshot): Sheet {
   const items = new Map((s.scan?.items || []).map((i) => [i.id, i]));
   return {
-    title: "提案から除外した項目",
+    title: t("ignored.title"),
     body:
       s.settings.ignore
         .map((id) => {
           const item = items.get(id);
           return settingLine(
-            item ? item.owner + " · " + item.name : "以前の項目",
-            item ? size(item.bytes) : "現在のスキャン範囲にはありません。",
-            button("ignore", "提案に戻す", "RotateCcw", id, "quiet"),
+            item ? labelOwner(item.owner) + " · " + item.name : t("ignored.previous"),
+            item ? size(item.bytes) : t("ignored.missing"),
+            button("ignore", t("ignored.restore"), "RotateCcw", id, "quiet"),
           );
         })
-        .join("") || note("除外した項目はありません。"),
+        .join("") || note(t("ignored.none")),
   };
 }
 export function menuEntry(action: string, name: string, value: string | number, on: boolean) {
@@ -65,7 +66,7 @@ export function axesMenu(side: string, v: ViewState) {
   return axisOptions(v.metric, position)
     .map(
       (key) =>
-        `<button ${attrs("axis-set", key)} data-axis="${position}" class="menu-option ${key === v[position] ? "on" : ""}"><span>${dimensionNames[key]}</span>${key === v[position] ? icon("Check", 15) : key === other ? "入れ替え" : ""}</button>`,
+        `<button ${attrs("axis-set", key)} data-axis="${position}" class="menu-option ${key === v[position] ? "on" : ""}"><span>${esc(dimensionNames[key])}</span>${key === v[position] ? icon("Check", 15) : key === other ? esc(t("axes.swap")) : ""}</button>`,
     )
     .join("");
 }
@@ -73,13 +74,13 @@ export function filterMenu(v: ViewState, s: Snapshot) {
   const volume = s.scan?.volumes || [];
   return `${
     volume.length > 1
-      ? `<div class="menu-title">ディスク</div>${menuEntry("device", "すべて", 0, !v.device)}
+      ? `<div class="menu-title">${esc(t("filter.disk"))}</div>${menuEntry("device", t("common.all"), 0, !v.device)}
    ${volume.map((d) => menuEntry("device", d.name, d.device, v.device === d.device)).join("")}<hr>`
       : ""
   }
-   <div class="menu-title">最後の参照と更新</div>
-   ${[0, 7, 14, 30, 60, 90, 180].map((n) => menuEntry("age", n ? n + " 日以上前" : "すべて", n, n === v.age)).join("")}
-   <hr>${menuEntry("eligible", "整理できる項目だけ", "", v.cleanupOnly)}`;
+   <div class="menu-title">${esc(t("filter.ageTitle"))}</div>
+   ${[0, 7, 14, 30, 60, 90, 180].map((n) => menuEntry("age", n ? t("filter.ageDays", { n }) : t("common.all"), n, n === v.age)).join("")}
+   <hr>${menuEntry("eligible", t("filter.eligible"), "", v.cleanupOnly)}`;
 }
 export function storageSize(items: DataItem[], target: string, owner?: string) {
   return total(
@@ -104,13 +105,13 @@ function searchableCombo(
   allowAll = true,
 ) {
   const allOption = allowAll
-    ? `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="" data-text="すべて">すべて</button>`
+    ? `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="" data-text="${esc(t("combo.all"))}">${esc(t("combo.all"))}</button>`
     : "";
   const options = choices
-    .map(
-      (name) =>
-        `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="${esc(name)}" data-text="${esc(name)}">${esc(name)}</button>`,
-    )
+    .map((name) => {
+      const display = labelDimensionValue(name);
+      return `<button type="button" class="combo-option" data-action="combo-pick" data-combo-target="${id}" data-value="${esc(name)}" data-text="${esc(display)}">${esc(display)}</button>`;
+    })
     .join("");
   return `<div class="combo" data-combo="${id}"><input type="search" class="combo-input" id="${id}" aria-label="${esc(label)}" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off"><div class="combo-menu" hidden>${allOption}${options}</div></div>`;
 }
@@ -267,26 +268,26 @@ export function conditionOptions(
   if (category === "storage") {
     if (!owner && !target)
       return [
-        ["free", "残量"],
-        ["freeDelta", "残量の変化"],
-        ["storage", "容量"],
-        ["storageDelta", "容量の変化"],
+        ["free", t("form.conditionFree")],
+        ["freeDelta", t("form.conditionFreeDelta")],
+        ["storage", t("form.conditionStorage")],
+        ["storageDelta", t("form.conditionStorageDelta")],
       ];
     return [
-      ["storage", "容量"],
-      ["storageDelta", "変化"],
+      ["storage", t("form.conditionStorage")],
+      ["storageDelta", t("form.conditionStorageShort")],
     ];
   }
   if (category === "memory") {
     if (!target)
       return [
-        ["pressure", "圧迫状態"],
-        ["memoryFree", "残量"],
-        ["memoryDelta", "変化"],
+        ["pressure", t("form.conditionPressure")],
+        ["memoryFree", t("form.conditionMemoryFree")],
+        ["memoryDelta", t("form.conditionMemoryDelta")],
       ];
-    return [["memoryDelta", "変化"]];
+    return [["memoryDelta", t("form.conditionMemoryDelta")]];
   }
-  if (category === "cpu") return [["cpu", "使用率"]];
+  if (category === "cpu") return [["cpu", t("form.conditionCpu")]];
   return [];
 }
 
@@ -306,18 +307,26 @@ export function generateActionScript(r: Rule): string {
     case "trash": {
       const subject =
         r.actionOwner && r.actionTarget
-          ? `${r.actionOwner} の ${r.actionTarget}`
-          : r.actionOwner || r.actionTarget || "整理対象";
+          ? t("rule.ofJoin", { a: labelOwner(r.actionOwner), b: labelKind(r.actionTarget) })
+          : r.actionOwner
+            ? labelOwner(r.actionOwner)
+            : r.actionTarget
+              ? labelKind(r.actionTarget)
+              : t("rule.defaultSubject");
       const days = r.actionMinAgeDays ?? 7;
-      return `#!/bin/zsh\n# 対象: ${subject}（${days}日以上未更新）\n# 例: 必要に応じて掃除コマンドやスクリプトへ書き換えてください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
+      return `#!/bin/zsh\n${t("script.targetComment", { subject, days })}\n${t("script.exampleComment")}\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
     }
     case "delete": {
       const subject =
         r.actionOwner && r.actionTarget
-          ? `${r.actionOwner} の ${r.actionTarget}`
-          : r.actionOwner || r.actionTarget || "整理対象";
+          ? t("rule.ofJoin", { a: labelOwner(r.actionOwner), b: labelKind(r.actionTarget) })
+          : r.actionOwner
+            ? labelOwner(r.actionOwner)
+            : r.actionTarget
+              ? labelKind(r.actionTarget)
+              : t("rule.defaultSubject");
       const days = r.actionMinAgeDays ?? 7;
-      return `#!/bin/zsh\n# 対象: ${subject}（${days}日以上未更新・完全削除）\n# 注意: 復元できないため削除先パスを確認してから実行してください\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
+      return `#!/bin/zsh\n${t("script.deleteComment", { subject, days })}\n${t("script.deleteWarn")}\necho "$STRATA_RULE_TITLE: $STRATA_MESSAGE"`;
     }
     case "command":
       return r.actionCommand ?? "";
@@ -371,35 +380,35 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
             ? "memoryDelta"
             : "pressure"
           : "cpu";
-  const t: Trigger = allowed.some(([key]) => key === r.trigger) ? r.trigger : fallback;
-  const kindTrigger = t === "storage" || t === "storageDelta";
-  const appTrigger = t === "cpu" || t === "memoryDelta";
-  const timed = t === "memoryFree" || t === "pressure" || t === "cpu";
-  const windowed = t === "memoryDelta" || t === "freeDelta";
-  const cpu = t === "cpu";
+  const trigger: Trigger = allowed.some(([key]) => key === r.trigger) ? r.trigger : fallback;
+  const kindTrigger = trigger === "storage" || trigger === "storageDelta";
+  const appTrigger = trigger === "cpu" || trigger === "memoryDelta";
+  const timed = trigger === "memoryFree" || trigger === "pressure" || trigger === "cpu";
+  const windowed = trigger === "memoryDelta" || trigger === "freeDelta";
+  const cpu = trigger === "cpu";
 
-  const categoryTabs: [RuleCategory, string][] = [
-    ["schedule", "定期実行"],
-    ["storage", "ストレージ"],
-    ["memory", "メモリ"],
-    ["cpu", "CPU"],
+  const categoryTabs: [RuleCategory, MessageKey][] = [
+    ["schedule", "form.categorySchedule"],
+    ["storage", "form.categoryStorage"],
+    ["memory", "form.categoryMemory"],
+    ["cpu", "form.categoryCpu"],
   ];
-  const categoryLine = `<input type="hidden" id="rule-category" value="${category}"><div class="segment rule-tabs" role="tablist" aria-label="カテゴリ">${categoryTabs
+  const categoryLine = `<input type="hidden" id="rule-category" value="${category}"><div class="segment rule-tabs" role="tablist" aria-label="${esc(t("form.categoryAria"))}">${categoryTabs
     .map(
-      ([key, label]) =>
-        `<button type="button" role="tab" aria-selected="${key === category}" class="${key === category ? "on" : ""}" ${attrs("rule-category", key)}>${esc(label)}</button>`,
+      ([key, labelKey]) =>
+        `<button type="button" role="tab" aria-selected="${key === category}" class="${key === category ? "on" : ""}" ${attrs("rule-category", key)}>${esc(t(labelKey))}</button>`,
     )
     .join("")}</div>`;
 
   let targetLines = "";
   if (category === "schedule") {
     targetLines = settingLine(
-      "スケジュール",
+      t("form.schedule"),
       "",
-      `<select id="rule-schedule-kind" aria-label="スケジュールの種類">${optionList(
+      `<select id="rule-schedule-kind" aria-label="${esc(t("form.scheduleKind"))}">${optionList(
         ["daily", "interval"],
         scheduleKind,
-        (n) => (String(n) === "daily" ? "毎日" : "一定間隔"),
+        (n) => (String(n) === "daily" ? t("form.daily") : t("form.interval")),
       )}</select>`,
     );
   } else if (category === "storage") {
@@ -418,17 +427,17 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
       .sort((a, b) => a.localeCompare(b));
     targetLines =
       settingLine(
-        "アプリ・プロジェクト",
+        t("form.appProject"),
         "",
-        searchableCombo("rule-storage-owner", "アプリ・プロジェクト", r.storageOwner || "", owners, "すべて"),
+        searchableCombo("rule-storage-owner", t("form.appProject"), r.storageOwner || "", owners, t("combo.all")),
       ) +
       settingLine(
-        "データの種類",
+        t("form.dataKind"),
         "",
-        `<select id="rule-target" aria-label="対象">${optionList(
+        `<select id="rule-target" aria-label="${esc(t("form.target"))}">${optionList(
           ["", ...kinds],
           r.target || "",
-          (n) => String(n) || "すべて",
+          (n) => (String(n) ? labelKind(String(n)) : t("combo.all")),
         )}</select>`,
       );
   } else {
@@ -439,62 +448,62 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     if (r.target) candidates.add(r.target);
     const choices = [...candidates].sort((a, b) => a.localeCompare(b));
     targetLines = settingLine(
-      "対象",
+      t("form.target"),
       "",
-      searchableCombo("rule-target", "対象", r.target || "", choices, "すべて"),
+      searchableCombo("rule-target", t("form.target"), r.target || "", choices, t("combo.all")),
     );
   }
   const conditionLine =
     category === "schedule"
       ? ""
       : settingLine(
-          "条件",
+          t("form.condition"),
           "",
-          `<select id="rule-condition" aria-label="条件">${allowed
+          `<select id="rule-condition" aria-label="${esc(t("form.condition"))}">${allowed
             .map(
               ([key, label]) =>
-                `<option value="${key}" ${key === t ? "selected" : ""}>${esc(label)}</option>`,
+                `<option value="${key}" ${key === trigger ? "selected" : ""}>${esc(label)}</option>`,
             )
             .join("")}</select>`,
         );
 
   const thresholdTitle =
-    t === "free" || t === "memoryFree"
-      ? "この容量以下"
-      : t === "cpu"
-        ? "この使用率以上"
-        : t === "memoryDelta" || t === "storageDelta"
-          ? "この増加量以上"
-          : t === "freeDelta"
-            ? "この減少量以上"
-            : "この容量以上";
+    trigger === "free" || trigger === "memoryFree"
+      ? t("form.thresholdFree")
+      : trigger === "cpu"
+        ? t("form.thresholdCpu")
+        : trigger === "memoryDelta" || trigger === "storageDelta"
+          ? t("form.thresholdIncrease")
+          : trigger === "freeDelta"
+            ? t("form.thresholdDecrease")
+            : t("form.thresholdStorage");
   const thresholdLine =
-    t !== "pressure" && t !== "schedule"
+    trigger !== "pressure" && trigger !== "schedule"
       ? settingLine(
           thresholdTitle,
           "",
-          `<div class="number"><input type="number" id="rule-threshold" min="0.1" max="${cpu ? 100 : 1000000}" step="0.1" required aria-label="しきい値" value="${r.threshold}"><span>${cpu ? "%" : "GiB"}</span></div>`,
+          `<div class="number"><input type="number" id="rule-threshold" min="0.1" max="${cpu ? 100 : 1000000}" step="0.1" required aria-label="${esc(t("form.thresholdAria"))}" value="${r.threshold}"><span>${cpu ? "%" : "GiB"}</span></div>`,
         )
       : "";
   const duration = timed
     ? settingLine(
-        "継続時間",
-        t === "pressure" ? "macOS が警告・危険と判定した時間です。" : "",
-        `<select id="rule-seconds" aria-label="継続時間">${optionsFor(
+        t("form.duration"),
+        trigger === "pressure" ? t("form.pressureDurationDesc") : "",
+        `<select id="rule-seconds" aria-label="${esc(t("form.durationAria"))}">${optionsFor(
           [30, 60, 120, 300, 600, 1800],
           r.seconds ?? 60,
-          (n) => (Number(n) >= 60 ? Number(n) / 60 + "分" : n + "秒"),
+          (n) => (Number(n) >= 60 ? t("unit.minutes", { n: Number(n) / 60 }) : t("unit.seconds", { n })),
         )}</select>`,
       )
     : "";
   const windowLine = windowed
     ? settingLine(
-        "比較期間",
+        t("form.window"),
         "",
-        `<select id="rule-window" aria-label="比較期間">${optionsFor(
+        `<select id="rule-window" aria-label="${esc(t("form.windowAria"))}">${optionsFor(
           [5, 15, 30, 60, 360, 1440],
-          r.windowMinutes ?? (t === "memoryDelta" ? 15 : 60),
-          (n) => (Number(n) < 60 ? `${n}分` : `${Number(n) / 60}時間`),
+          r.windowMinutes ?? (trigger === "memoryDelta" ? 15 : 60),
+          (n) => (Number(n) < 60 ? t("unit.minutes", { n }) : t("unit.hours", { n: Number(n) / 60 })),
         )}</select>`,
       )
     : "";
@@ -505,25 +514,25 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     const detail =
       scheduleKind === "daily"
         ? settingLine(
-            "実行する時刻",
+            t("form.runAt"),
             "",
-            `<div class="schedule-time"><select id="rule-schedule-hour" aria-label="実行する時">${optionList(
+            `<div class="schedule-time"><select id="rule-schedule-hour" aria-label="${esc(t("form.runHourAria"))}">${optionList(
               Array.from({ length: 24 }, (_, i) => i),
               hour,
-              (n) => String(n).padStart(2, "0") + "時",
-            )}</select><select id="rule-schedule-minute" aria-label="実行する分">${optionList(
+              (n) => t("form.hourOption", { n: String(n).padStart(2, "0") }),
+            )}</select><select id="rule-schedule-minute" aria-label="${esc(t("form.runMinuteAria"))}">${optionList(
               Array.from({ length: 60 }, (_, i) => i),
               minute,
-              (n) => String(n).padStart(2, "0") + "分",
+              (n) => t("form.minuteOption", { n: String(n).padStart(2, "0") }),
             )}</select></div>`,
           )
         : settingLine(
-            "実行する間隔",
+            t("form.runInterval"),
             "",
-            `<select id="rule-interval" aria-label="実行する間隔">${optionsFor(
+            `<select id="rule-interval" aria-label="${esc(t("form.runIntervalAria"))}">${optionsFor(
               [15, 30, 60, 180, 360, 720, 1440],
               r.intervalMinutes ?? 60,
-              (n) => (Number(n) >= 60 ? `${Number(n) / 60}時間` : `${n}分`),
+              (n) => (Number(n) >= 60 ? t("unit.hours", { n: Number(n) / 60 }) : t("unit.minutes", { n })),
             )}</select>`,
           );
     scheduleLines = detail;
@@ -538,21 +547,21 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
       : storageSize(s.scan?.items || [], r.target, r.storageOwner)
     : 0;
   let current = "";
-  if (kindTrigger) current = "現在 " + size(actual);
-  else if (t === "free" || t === "freeDelta")
-    current = live ? "現在 " + size(live.free) : "";
-  else if (t === "memoryFree")
-    current = live ? "現在 " + size(Math.max(0, live.physical - live.used)) : "";
-  else if (t === "pressure")
-    current = live ? "現在 " + pressureLabel[live.pressure] : "";
-  else if (t === "cpu")
-    current = live?.cpu != null ? "現在 " + live.cpu.toFixed(1) + "%" : "";
-  else if (t === "memoryDelta") current = live ? "現在 " + size(live.used) : "";
+  if (kindTrigger) current = t("form.current", { value: size(actual) });
+  else if (trigger === "free" || trigger === "freeDelta")
+    current = live ? t("form.current", { value: size(live.free) }) : "";
+  else if (trigger === "memoryFree")
+    current = live ? t("form.current", { value: size(Math.max(0, live.physical - live.used)) }) : "";
+  else if (trigger === "pressure")
+    current = live ? t("form.current", { value: pressureLabel[live.pressure] }) : "";
+  else if (trigger === "cpu")
+    current = live?.cpu != null ? t("form.current", { value: live.cpu.toFixed(1) + "%" }) : "";
+  else if (trigger === "memoryDelta") current = live ? t("form.current", { value: size(live.used) }) : "";
 
-  const actionModeTabs = `<input type="hidden" id="rule-action-mode" value="${mode}"><div class="segment" role="tablist" aria-label="アクション設定">${(
+  const actionModeTabs = `<input type="hidden" id="rule-action-mode" value="${mode}"><div class="segment" role="tablist" aria-label="${esc(t("form.actionModeAria"))}">${(
     [
-      ["gui", "GUI"],
-      ["command", "コード"],
+      ["gui", t("form.gui")],
+      ["command", t("form.code")],
     ] as const
   )
     .map(
@@ -562,17 +571,17 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     .join("")}</div>`;
 
   const actionLabels: [RuleAction, string][] = [
-    ["notify", "通知して履歴に記録"],
-    ["throttle", "背面で優先度を下げる"],
-    ["quit", "アプリを通常終了する"],
-    ["trash", "整理対象をゴミ箱へ移動する"],
-    ["delete", "整理対象を完全に削除する"],
+    ["notify", t("form.actionNotify")],
+    ["throttle", t("form.actionThrottle")],
+    ["quit", t("form.actionQuit")],
+    ["trash", t("form.actionTrash")],
+    ["delete", t("form.actionDelete")],
   ];
   const guiAction: RuleAction = action === "command" ? "notify" : action;
   const actionLine = settingLine(
-    "アクション",
+    t("form.action"),
     "",
-    `<select id="rule-action" aria-label="アクション">${actionLabels
+    `<select id="rule-action" aria-label="${esc(t("form.action"))}">${actionLabels
       .map(
         ([key, label]) =>
           `<option value="${key}" ${key === guiAction ? "selected" : ""}>${esc(label)}</option>`,
@@ -589,11 +598,11 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     if (r.target) choices.add(r.target);
     const list = [...choices].sort((a, b) => a.localeCompare(b));
     const selected = r.actionTarget || (appTrigger ? r.target : "") || "";
-    const label = guiAction === "throttle" ? "対象のアプリ・プロジェクト" : "終了するアプリ";
+    const label = guiAction === "throttle" ? t("form.actionTargetThrottle") : t("form.actionTargetQuit");
     actionDetail = settingLine(
       label,
       "",
-      searchableCombo("rule-action-target", label, selected, list, "アプリを検索"),
+      searchableCombo("rule-action-target", label, selected, list, t("form.searchApp")),
     );
   } else if (guiAction === "trash" || guiAction === "delete") {
     const actionOwners = [
@@ -610,36 +619,34 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
     ].filter(Boolean);
     actionDetail =
       settingLine(
-        "アプリ・プロジェクト",
+        t("form.appProject"),
         "",
-        searchableCombo("rule-action-owner", "アプリ・プロジェクト", r.actionOwner || "", actionOwners, "すべて"),
+        searchableCombo("rule-action-owner", t("form.appProject"), r.actionOwner || "", actionOwners, t("combo.all")),
       ) +
       settingLine(
-        "データの種類",
+        t("form.dataKind"),
         "",
-        `<select id="rule-action-target" aria-label="データの種類">${optionList(
+        `<select id="rule-action-target" aria-label="${esc(t("form.dataKind"))}">${optionList(
           ["", ...actionKinds],
           r.actionTarget || "",
-          (n) => String(n) || "すべて",
+          (n) => (String(n) ? labelKind(String(n)) : t("combo.all")),
         )}</select>`,
       ) +
       settingLine(
-        "未使用期間",
+        t("form.unusedPeriod"),
         "",
-        `<select id="rule-action-age" aria-label="未使用期間">${optionList(
+        `<select id="rule-action-age" aria-label="${esc(t("form.unusedAria"))}">${optionList(
           [0, 7, 14, 30, 60, 90],
           r.actionMinAgeDays ?? 7,
-          (n) => (Number(n) === 0 ? "指定なし" : `${n}日以上`),
+          (n) => (Number(n) === 0 ? t("form.unusedNone") : t("form.unusedDays", { n })),
         )}</select>`,
       );
   }
   const deleteWarning =
-    guiAction === "delete"
-      ? note("ゴミ箱を経由せず直接削除します。実行履歴から復元できません。")
-      : "";
+    guiAction === "delete" ? note(t("form.deleteWarning")) : "";
 
   const codeEditor = `<div class="code-editor-wrap">
-    <textarea id="rule-action-command" class="code-editor" rows="7" spellcheck="false" aria-label="コード">${esc(
+    <textarea id="rule-action-command" class="code-editor" rows="7" spellcheck="false" aria-label="${esc(t("form.codeAria"))}">${esc(
       r.actionCommand ?? "",
     )}</textarea>
     <p class="code-hint">$STRATA_RULE_TITLE / $STRATA_MESSAGE / $STRATA_TARGET / $STRATA_OWNER</p>
@@ -650,20 +657,20 @@ export function ruleSheet(s: Snapshot, r: Rule): Sheet {
       : `${actionLine}${actionDetail}${deleteWarning}`;
 
   const footer =
-    (exists ? button("delete-rule", "削除", "Trash2", r.id, "quiet") : "") +
-    button("close", "キャンセル") +
-    button("save-rule", exists ? "保存" : "オートメーションを追加", "Check", undefined, "primary");
+    (exists ? button("delete-rule", t("form.delete"), "Trash2", r.id, "quiet") : "") +
+    button("close", t("common.cancel")) +
+    button("save-rule", exists ? t("form.save") : t("form.addAutomation"), "Check", undefined, "primary");
   return {
-    title: exists ? "オートメーションを編集" : "オートメーションを作成",
+    title: exists ? t("form.editAutomation") : t("form.createAutomation"),
     body: `<div id="rule-form">
   <section class="rule-section">
-    <h3 class="rule-section-title">トリガー</h3>
+    <h3 class="rule-section-title">${esc(t("form.trigger"))}</h3>
     ${categoryLine}${targetLines}${conditionLine}${thresholdLine}${duration}${windowLine}${scheduleLines}
     ${current ? `<div class="form-stat">${chip(current, "blue")}</div>` : ""}
   </section>
   <section class="rule-section">
     <div class="rule-section-head">
-      <h3 class="rule-section-title">アクション</h3>
+      <h3 class="rule-section-title">${esc(t("form.action"))}</h3>
       ${actionModeTabs}
     </div>
     ${actionBody}

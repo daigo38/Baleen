@@ -1,0 +1,4 @@
+"NSRemovableVolumesUsageDescription" = "统计所选外接磁盘的容量和最后访问时间。";
+"NSDownloadsFolderUsageDescription" = "统计所选下载文件夹的容量和最后访问时间。";
+"NSDocumentsFolderUsageDescription" = "统计所选文稿文件夹的容量和最后访问时间。";
+"NSDesktopFolderUsageDescription" = "统计所选桌面的容量和最后访问时间。";

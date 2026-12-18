@@ -1,17 +1,14 @@
 use std::borrow::Cow;
 use std::env;
 use std::path::{Path, PathBuf};
+use strata_core::i18n;
 use wry::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use wry::http::{Request, Response};
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 const FILES: [(&str, &[u8], &str); 3] = [
-    (
-        "index.html",
-        EMBEDDED_INDEX,
-        "text/html; charset=utf-8",
-    ),
+    ("index.html", EMBEDDED_INDEX, "text/html; charset=utf-8"),
     ("main.js", EMBEDDED_MAIN, "text/javascript; charset=utf-8"),
     ("app.css", EMBEDDED_CSS, "text/css; charset=utf-8"),
 ];
@@ -50,15 +47,18 @@ impl Assets {
         }
         for dir in candidates {
             if has_all_assets(&dir) {
-                return Ok(Self {
-                    dir: Some(dir),
-                });
+                return Ok(Self { dir: Some(dir) });
             }
         }
         if FILES.iter().all(|(_, bytes, _)| !bytes.is_empty()) {
             return Ok(Self { dir: None });
         }
-        Err("画面のファイルがありません。アプリをビルドし直してください。".to_string())
+        Err(i18n::pick(
+            "Interface files are missing. Rebuild the app.",
+            "缺少界面文件。请重新构建应用。",
+            "画面のファイルがありません。アプリをビルドし直してください。",
+        )
+        .to_string())
     }
 
     pub fn fingerprint(&self) -> Option<u64> {
@@ -87,18 +87,20 @@ impl Assets {
             "" => "index.html",
             other => other,
         };
-        let Some((name, embedded, mime)) = FILES.iter().find(|(candidate, _, _)| *candidate == name) else {
-            return text_response(404, "Not found".as_bytes().to_vec(), "text/plain; charset=utf-8");
+        let Some((name, embedded, mime)) =
+            FILES.iter().find(|(candidate, _, _)| *candidate == name)
+        else {
+            return text_response(
+                404,
+                "Not found".as_bytes().to_vec(),
+                "text/plain; charset=utf-8",
+            );
         };
         let content = match &self.dir {
             Some(dir) => match std::fs::read(dir.join(name)) {
                 Ok(bytes) => bytes,
                 Err(_) => {
-                    return text_response(
-                        404,
-                        b"Not found".to_vec(),
-                        "text/plain; charset=utf-8",
-                    );
+                    return text_response(404, b"Not found".to_vec(), "text/plain; charset=utf-8");
                 }
             },
             None => (*embedded).to_vec(),
@@ -111,11 +113,7 @@ fn has_all_assets(dir: &Path) -> bool {
     FILES.iter().all(|(name, _, _)| dir.join(name).is_file())
 }
 
-fn text_response(
-    status: u16,
-    body: Vec<u8>,
-    mime: &'static str,
-) -> Response<Cow<'static, [u8]>> {
+fn text_response(status: u16, body: Vec<u8>, mime: &'static str) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, mime)
